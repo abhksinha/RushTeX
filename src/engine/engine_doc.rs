@@ -5346,6 +5346,10 @@ fn scan_from<'a>(src: &'a str, block: &mut dyn FnMut(&'a str, &'a str) -> bool, 
                         } else if p == "ulem" && opts.split(',').map(str::trim).all(|o| matches!(o, "" | "normalem" | "ULforem")) {
                         } else if p == "soul" && opts.split(',').map(str::trim).all(|o| matches!(o, "" | "utf8")) {
                         } else if p == "lineno" && opts.split(',').map(str::trim).all(|o| matches!(o, "" | "mathlines" | "modulo" | "pagewise" | "switch" | "columnwise" | "running")) {
+                        } else if p == "euscript" && opts.split(',').map(str::trim).all(|o| matches!(o, "" | "mathscr" | "mathcal" | "psamsfonts")) {
+                            if opts.split(',').any(|o| o.trim() == "mathscr") {
+                                defined.push("mathscr");
+                            }
                         } else if !same_options(p, opts) {
                             // A package without a table is its own blocker; its options are
                             // named only for a package the native job loads.
@@ -19912,6 +19916,16 @@ impl Machine<'_, '_> {
                 if name == "lineno" && opts.split(',').any(|o| o.trim() == "modulo") {
                     if let Some(d) = self.doc.as_mut() {
                         d.pkg.lineno_modulo = 5;
+                    }
+                }
+                continue;
+            }
+            if name == "euscript" {
+                self.load_package(name);
+                for opt in opts.split(',').map(str::trim) {
+                    if matches!(opt, "mathscr" | "mathcal") {
+                        let t = self.tex_tokens(&format!("\\let\\{opt}\\EuScript"));
+                        self.back_list(&t);
                     }
                 }
                 continue;

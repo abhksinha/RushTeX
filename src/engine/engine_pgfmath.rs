@@ -133,6 +133,9 @@ pub(super) fn parse(text: &str, reg: &dyn Fn(&str) -> Option<i32>) -> Option<(i3
         }
     };
     let prec = |op: u8| match op {
+        b'|' => 100,
+        b'&' => 200,
+        b'<' | b'>' | b'L' | b'G' | b'=' | b'!' => 300,
         b'n' | b'+' | b'-' => 500,
         b'*' | b'/' => 700,
         b'^' => 900,
@@ -154,6 +157,14 @@ pub(super) fn parse(text: &str, reg: &dyn Fn(&str) -> Option<i32>) -> Option<(i3
                 }
                 b'/' if b != 0 => divide(a as i32, b as i32) as i64,
                 b'^' => pow(a as i32, b as i32)? as i64,
+                b'<' => if a < b { PT as i64 } else { 0 },
+                b'>' => if a > b { PT as i64 } else { 0 },
+                b'L' => if a <= b { PT as i64 } else { 0 },
+                b'G' => if a >= b { PT as i64 } else { 0 },
+                b'=' => if a == b { PT as i64 } else { 0 },
+                b'!' => if a != b { PT as i64 } else { 0 },
+                b'&' => if a != 0 && b != 0 { PT as i64 } else { 0 },
+                b'|' => if a != 0 || b != 0 { PT as i64 } else { 0 },
                 _ => return None,
             }
         };
@@ -292,16 +303,25 @@ pub(super) fn parse(text: &str, reg: &dyn Fn(&str) -> Option<i32>) -> Option<(i3
                         }
                     }
                 }
-                Some(&op @ (b'+' | b'-' | b'*' | b'/' | b'^')) => {
-                    k += 1;
+                Some(&op @ (b'+' | b'-' | b'*' | b'/' | b'^' | b'<' | b'>' | b'=' | b'!' | b'&' | b'|')) => {
+                    let code = match (op, t.get(k + 1).copied()) {
+                        (b'<', Some(b'=')) => { k += 2; b'L' }
+                        (b'>', Some(b'=')) => { k += 2; b'G' }
+                        (b'=', Some(b'=')) => { k += 2; b'=' }
+                        (b'!', Some(b'=')) => { k += 2; b'!' }
+                        (b'&', Some(b'&')) => { k += 2; b'&' }
+                        (b'|', Some(b'|')) => { k += 2; b'|' }
+                        (b'<' | b'>' | b'+' | b'-' | b'*' | b'/' | b'^', _) => { k += 1; op }
+                        _ => return None,
+                    };
                     while let Some(&top) = ops.last() {
-                        if top == b'(' || prec(op) > prec(top) {
+                        if top == b'(' || prec(code) > prec(top) {
                             break;
                         }
                         ops.pop();
                         apply(&mut vals, top)?;
                     }
-                    ops.push(op);
+                    ops.push(code);
                     break;
                 }
                 _ => return None,
@@ -329,9 +349,14 @@ fn function(name: &str, args: &[i32]) -> Option<i32> {
         ("cos", &[a]) => Some(cos(a)),
         ("tan", &[a]) => Some(tan(a)),
         ("sqrt", &[a]) if a >= 0 => Some(sqrt(a)),
+        ("abs", &[a]) => Some(a.abs()),
+        ("sign", &[a]) => Some(if a > 0 { PT } else if a < 0 { -PT } else { 0 }),
         ("ln", &[a]) => ln(a),
         ("exp", &[a]) => exp(a),
         ("pow", &[a, b]) => pow(a, b),
+        ("max", &[a, b]) => Some(a.max(b)),
+        ("min", &[a, b]) => Some(a.min(b)),
+        ("ifthenelse", &[c, a, b]) => Some(if c != 0 { a } else { b }),
         _ => None,
     }
 }

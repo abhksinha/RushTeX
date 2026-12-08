@@ -3396,7 +3396,7 @@ fn well_formed_from(body: &str, from: Option<(&WellState, usize)>, mut marks: Op
                 }
                 // A delimiter's `[` (`\left[`, `\bigl[`) is the delimiter, not an optional
                 // argument: read on, `\begin{matrix}` after it too.
-                long_arg = matches!(name, "parbox" | "footnote" | "footnotetext" | "marginpar");
+                long_arg = matches!(name, "parbox" | "footnote" | "footnotetext" | "marginpar" | "foreach");
                 after_cs = !matches!(name, "left" | "right" | "middle" | "big" | "Big" | "bigg" | "Bigg" | "bigl" | "Bigl" | "biggl" | "Biggl" | "bigr" | "Bigr" | "biggr" | "Biggr" | "bigm" | "Bigm" | "biggm" | "Biggm");
                 if matches!(name, "newcommand" | "renewcommand" | "providecommand" | "newenvironment" | "renewenvironment" | "def" | "gdef" | "edef" | "xdef" | "long" | "DeclareRobustCommand" | "NewDocumentCommand" | "RenewDocumentCommand" | "ProvideDocumentCommand" | "DeclareDocumentCommand" | "NewDocumentEnvironment" | "RenewDocumentEnvironment" | "ProvideDocumentEnvironment" | "DeclareDocumentEnvironment") {
                     defining = true;
@@ -3472,7 +3472,7 @@ fn well_formed_from(body: &str, from: Option<(&WellState, usize)>, mut marks: Op
                     k += 1;
                 }
                 reach = reach.max(k + 1);
-                if b.get(k) == Some(&b'\n') && braces.contains(&ARG) && !braces.contains(&DEF) {
+                if b.get(k) == Some(&b'\n') && braces.contains(&ARG) && !braces.contains(&DEF) && !envs.contains(&"tikzpicture") {
                     return Err("a blank line inside a command's argument");
                 }
                 i += 1;
@@ -9715,7 +9715,9 @@ impl Machine<'_, '_> {
             self.select_font(font, false);
             let ps_plain = Token::cs(self.e.cs.intern("ps@plain"));
             let foot = Token::cs(self.e.cs.intern("@oddfoot"));
-            return self.back_list(&[ps_plain, foot, self.doc_id(OUTPUT_FOOT)]);
+            let open = Token::char(Cat::BeginGroup, '{');
+            let close = Token::char(Cat::EndGroup, '}');
+            return self.back_list(&[open, ps_plain, foot, close, self.doc_id(OUTPUT_FOOT)]);
         }
         // `\@thefoot` of `\ps@plain`: `\reset@font\hfil\thepage\hfil`, in the output group.
         self.select_font(font, false);

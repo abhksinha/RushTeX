@@ -140,8 +140,8 @@ struct Shifts {
     tagshift: i32,
     /// `\totwidth@` after its `\minalignsep`s, for `\black@`.
     totwidth: i32,
-    /// Whether any tag must go below its row (`\shift@tag` 1).
-    drops: bool,
+    /// Per-row flag for whether the tag goes below its row (`\shift@tag` 1).
+    dropped: Vec<bool>,
 }
 
 /// `\measure@` after the measuring `\halign`, then `\calc@shift@align`: `cols` are the
@@ -171,9 +171,9 @@ fn align_shifts(dw: i32, cols: &[i32], rows: &[(&[i32], i32)], mintagsep: i32, l
         }
     }
     eqnshift = eqnshift.max(0);
-    let mut drops = false;
+    let mut dropped = vec![false; rows.len()];
     // `\calc@shift@align`: the rows from the last, `\x@calc@shift@rc` for each with a tag.
-    for &(fields, tagwidth) in rows.iter().rev() {
+    for (idx, &(fields, tagwidth)) in rows.iter().enumerate().rev() {
         if tagwidth <= 0 {
             continue;
         }
@@ -203,7 +203,7 @@ fn align_shifts(dw: i32, cols: &[i32], rows: &[(&[i32], i32)], mintagsep: i32, l
         let dima = dimc + tagwidth;
         let flush = i32::from(level == 2) * mintagsep;
         if minsep * b + 2 * mintagsep - flush + dima > dw {
-            drops = true;
+            dropped[idx] = true;
             continue;
         }
         if eqnshift + dima + b * alignsep + tagwidth > dw {
@@ -222,7 +222,7 @@ fn align_shifts(dw: i32, cols: &[i32], rows: &[(&[i32], i32)], mintagsep: i32, l
         }
     }
     let tagshift = totwidth + cntb * alignsep + eqnshift - dw;
-    Some(Shifts { eqnshift, alignsep, tagshift, totwidth: totwidth + cntb * minsep, drops })
+    Some(Shifts { eqnshift, alignsep, tagshift, totwidth: totwidth + cntb * minsep, dropped })
 }
 
 /// `\calc@shift@gather` (tags right, no `fleqn`): the kern before a row's formula of width
@@ -1101,17 +1101,17 @@ impl Machine<'_, '_> {
         let cols = self.align_widths(a.maxfields);
         let rows: Vec<(&[i32], i32)> = a.rows.iter().map(|r| (&r.fields[..], r.tag)).collect();
         let Some(s) = align_shifts(dw, &cols, &rows, mintagsep, a.level) else { return self.not_native("an alignment's shifts dividing by zero") };
-        if s.drops {
-            return self.not_native("an align tag that goes below its row");
-        }
         if s.totwidth > dw {
             return self.not_native("an align wider than the display");
         }
         let skip = |k: usize| Glue { width: if k == 0 { s.eqnshift } else if k % 2 == 1 { 0 } else { s.alignsep }, ..Glue::default() };
         let tags: Vec<bool> = a.rows.iter().map(|r| r.tag > 0).collect();
         let qeds: Vec<bool> = a.rows.iter().map(|r| r.qed).collect();
+        let linehts: Vec<i32> = a.rows.iter().map(|r| r.lineht).collect();
+        let normal_bs = self.e.eqtb.glue(super::NORMAL_BASELINE_SKIP);
         // `\omit\kern-\alignsep@`, then with a tag `\place@tag`: `\kern-\tagshift@
-        // \llap{\boxz@}`; a `\qedhere` row's `\qed@tag`: `\llap{\boxz@}\kern-\tabskip`.
+        // \llap{\boxz@}` (or `\llap{\vtop{...}}` when dropped); a `\qedhere` row's `\qed@tag`:
+        // `\llap{\boxz@}\kern-\tabskip`.
         self.align_retab(&skip, a.maxfields, |m: &mut Self, r, old| {
             let kern = |w: i32| Node { sub: 1, ..Node::new(Kind::Kern, w) };
             if qeds.get(r).copied().unwrap_or(false) {
@@ -1120,7 +1120,11 @@ impl Machine<'_, '_> {
             let mut new = vec![kern(-s.alignsep)];
             if tags.get(r).copied().unwrap_or(false) {
                 new.push(kern(-s.tagshift));
-                new.push(m.llap(&old));
+                if s.dropped.get(r).copied().unwrap_or(false) {
+                    new.push(m.dropped_tag(&old, linehts.get(r).copied().unwrap_or(0), normal_bs));
+                } else {
+                    new.push(m.llap(&old));
+                }
             }
             new
         });
@@ -1513,6 +1517,40 @@ impl Machine<'_, '_> {
         self.pop_nest();
         Node::new(Kind::Box, self.e.nodes.add_box(b) as i32)
     }
+
+    /// `\llap{\vtop{\normalbaselines \setbox\@ne\null \dp\@ne\lineht@ \box\@ne \boxz@}}`.
+    fn dropped_tag(&mut self, list: &[Node], lineht: i32, normal_bs: Glue) -> Node {
+        self.push_nest(Mode::Horizontal, true, 1000);
+        self.cur.extend_from_slice(list);
+        let start = self.start as usize;
+        let tb: BoxRec = self.hpack(start, 0, false);
+        self.pop_nest();
+        let tb_ht = tb.height;
+        let tb_node = Node::new(Kind::Box, self.e.nodes.add_box(tb) as i32);
+
+        let null_box = BoxRec { vertical: false, depth: lineht, ..BoxRec::default() };
+        let null_node = Node::new(Kind::Box, self.e.nodes.add_box(null_box) as i32);
+
+        let gap = normal_bs.width - lineht - tb_ht;
+        let bs_glue = if gap >= 0 {
+            Glue { width: gap, ..normal_bs }
+        } else {
+            Glue { width: 65536, ..Glue::default() }
+        };
+        let glue_node = self.e.nodes.glue_node(bs_glue, 0);
+
+        self.push_nest(Mode::Vertical, true, -65_536_000);
+        self.cur.push(null_node);
+        self.cur.push(glue_node);
+        self.cur.push(tb_node);
+        let vstart = self.start as usize;
+        let mut vb: BoxRec = self.vpack(vstart, 0, false, 0o7_777_777_777);
+        self.pop_nest();
+        vb.depth += vb.height;
+        vb.height = 0;
+        let vtop_node = Node::new(Kind::Box, self.e.nodes.add_box(vb) as i32);
+        self.llap(&[vtop_node])
+    }
 }
 
 #[cfg(test)]
@@ -1527,7 +1565,7 @@ mod tests {
         assert_eq!(s.eqnshift, (345 - 23) * pt / 2);
         assert_eq!(s.alignsep, s.eqnshift);
         assert_eq!(s.tagshift, 23 * pt + s.eqnshift - 345 * pt);
-        assert!(!s.drops);
+        assert!(s.dropped.iter().all(|&d| !d));
     }
 
     #[test]

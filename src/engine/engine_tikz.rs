@@ -175,7 +175,7 @@ enum PathOpt {
     /// `fill=<colour>` (`\pgfsetfillcolor`).
     Fill(String),
     /// A dash style (`dash pattern=on .. off ..`, phase 0pt).
-    Dash(&'static [Dash]),
+    Dash(std::borrow::Cow<'static, [Dash]>),
     /// `draw opacity=` (`true`, `\pgfsetstrokeopacity`) or `fill opacity=`: the value as
     /// `\pgfmathparse` leaves it.
     Opacity(bool, String),
@@ -373,6 +373,12 @@ impl<'a> Cursor<'a> {
         let run = &self.s[..n];
         self.s = &self.s[n..];
         (run.matches('\n').count() < 2).then_some(n > 0)
+    }
+
+    fn skip_blanks(&mut self) -> bool {
+        let n = self.s.len() - self.s.trim_start_matches([' ', '\t', '\n', '\r']).len();
+        self.s = &self.s[n..];
+        n > 0
     }
 
     fn eat(&mut self, lit: &str) -> bool {
@@ -629,6 +635,8 @@ struct Ctx<'d> {
     /// `\pgf@xx`, `\pgf@yy`: tikz's `x=1cm`, `y=1cm` (`\pgfsetxvec{\pgfpoint{1cm}{0pt}}`), or the
     /// picture's `x=`, `y=`.
     unit: [i32; 2],
+    /// 3D basis vectors `(x, y, z)` in sp (`\pgf@xx`/`\pgf@xy`, `\pgf@yx`/`\pgf@yy`, `\pgf@zx`/`\pgf@zy`).
+    vec_xy: [[i32; 2]; 3],
     /// The picture's own transformation (`scale=`).
     tf: Tf,
     /// Node `k`'s text box (width, height, depth), once typeset; zeros before.
@@ -709,6 +717,24 @@ fn component(v: &str, ctx: &Ctx, axis: usize) -> Option<i32> {
     let (v, units) = pgfmath::parse(v, &reg)?;
     // Far below `\maxdimen`, so no sum of the picture overflows.
     Some(if units { v } else { fmul(v, ctx.unit[axis]) }).filter(|v| v.abs() < 1 << 28)
+}
+
+fn parse_num_expr(v: &str, ctx: &Ctx) -> Option<i32> {
+    let v = strip_braces(v);
+    let reg = |name: &str| REGISTERS.contains(&name).then(|| (ctx.dims)(name)).flatten();
+    let (v, units) = pgfmath::parse(v, &reg)?;
+    if units || v.abs() >= 1 << 28 {
+        return None;
+    }
+    Some(v)
+}
+
+fn point3_xy(a: &str, b: &str, c: &str, ctx: &Ctx) -> Option<(i32, i32)> {
+    let (na, nb, nc) = (parse_num_expr(a, ctx)?, parse_num_expr(b, ctx)?, parse_num_expr(c, ctx)?);
+    Some((
+        fmul(na, ctx.vec_xy[0][0]) + fmul(nb, ctx.vec_xy[1][0]) + fmul(nc, ctx.vec_xy[2][0]),
+        fmul(na, ctx.vec_xy[0][1]) + fmul(nb, ctx.vec_xy[1][1]) + fmul(nc, ctx.vec_xy[2][1]),
+    ))
 }
 
 /// An angle as pgfmath parses a number: in degrees, as a length in pt (below `16384pt`, TeX's
@@ -1004,6 +1030,12 @@ fn split_point_coords(s: &str) -> Option<(&str, &str)> {
     None
 }
 
+fn split_point_coords3(s: &str) -> Option<(&str, &str, &str)> {
+    let (a, rest) = split_point_coords(s)?;
+    let (b, c) = split_point_coords(rest)?;
+    split_point_coords(c).is_none().then_some((a, b, c))
+}
+
 /// A point: `(x,y)`, `(a:r)`, `(name)` of a `\coordinate`, `+(..)` or `++(..)` relative to `last`, or
 /// (in a `remember picture,overlay` picture) `([shifts]current page.<anchor>)`. The second
 /// value is whether the point becomes tikz's last point (`+` leaves it).
@@ -1025,11 +1057,13 @@ fn point(c: &mut Cursor, ctx: &Ctx, last: (i32, i32)) -> Option<(Pt, bool)> {
         return calc_point(c, ctx).map(|q| (q, true));
     }
     let inner = c.parenthesized()?;
-    let (x, y) = match split_point_coords(inner) {
-        Some((x, y)) => (component(x, ctx, 0)?, component(y, ctx, 1)?),
-        None if inner.contains(':') => polar(inner, ctx)?,
-        None if rel != 0 => return None,
-        None => {
+    let (x, y) = match split_point_coords3(inner) {
+        Some((a, b, zc)) => point3_xy(a, b, zc, ctx)?,
+        None => match split_point_coords(inner) {
+            Some((x, y)) => (component(x, ctx, 0)?, component(y, ctx, 1)?),
+            None if inner.contains(':') => polar(inner, ctx)?,
+            None if rel != 0 => return None,
+            None => {
             let name = inner.trim();
             if let Some(q) = ctx.names.iter().rev().find(|(n, _)| n == name).map(|(_, q)| *q) {
                 // `\pgfpointanchor`: the coordinate's point on the canvas through the inverse
@@ -1051,6 +1085,7 @@ fn point(c: &mut Cursor, ctx: &Ctx, last: (i32, i32)) -> Option<(Pt, bool)> {
                 ctx.spaces.set(ctx.spaces.get() + sp);
                 (x, y)
             }
+        }
         }
     };
     let (x, y) = if rel > 0 { (last.0.checked_add(x)?, last.1.checked_add(y)?) } else { (x, y) };
@@ -1241,6 +1276,21 @@ fn path_options(list: &str, p: &mut PathCmd, ctx: &Ctx) -> Option<()> {
                     p.tf = p.tf.shift(0, length(v)?);
                     p.unskips += 1;
                 }
+                "dash pattern" => {
+                    let mut pat = Vec::new();
+                    let mut words = v.split_whitespace();
+                    while let Some(w) = words.next() {
+                        if !matches!(w, "on" | "off") {
+                            return None;
+                        }
+                        let val = words.next()?;
+                        pat.push(Dash::Len(length(val)?));
+                    }
+                    if pat.is_empty() {
+                        return None;
+                    }
+                    p.opts.push(PathOpt::Dash(std::borrow::Cow::Owned(pat)));
+                }
                 "scale" => p.tf = p.tf.scale(number(v)?),
                 "xscale" => p.tf = p.tf.scale_axis(number(v)?, false),
                 "yscale" => p.tf = p.tf.scale_axis(number(v)?, true),
@@ -1324,7 +1374,7 @@ fn path_options(list: &str, p: &mut PathCmd, ctx: &Ctx) -> Option<()> {
         } else if let Some((_, w)) = WIDTHS.iter().find(|(n, _)| *n == item) {
             p.opts.push(PathOpt::Width(length(w)?));
         } else if let Some((_, d)) = DASHES.iter().find(|(n, _)| *n == item) {
-            p.opts.push(PathOpt::Dash(d));
+            p.opts.push(PathOpt::Dash(std::borrow::Cow::Borrowed(d)));
         } else {
             match item {
                 "draw" => p.draw = true,
@@ -1352,11 +1402,29 @@ fn path_options(list: &str, p: &mut PathCmd, ctx: &Ctx) -> Option<()> {
                 "-latex" => (p.arrows, p.own_arrows, p.tip) = ([false, true], true, Tip::OldLatex),
                 "latex-" => (p.arrows, p.own_arrows, p.tip) = ([true, false], true, Tip::OldLatex),
                 "latex-latex" => (p.arrows, p.own_arrows, p.tip) = ([true, true], true, Tip::OldLatex),
-                // Tip options (`Stealth[length=2mm]`) change the tip's parameters and its instance
-                // name: declined, not ignored.
-                s if (s.contains("Stealth") || s.contains("Latex")) && s.contains('[') => return None,
-                // Tip options (`Stealth[length=2mm]`) change the tip's parameters and its instance
-                // name: declined, not ignored.
+                s if (s.contains("Stealth[length=") || s.contains("Latex[")) && s.contains('[') => {
+                    let parts: Vec<&str> = s.split('-').collect();
+                    if parts.len() != 2 || s.contains("Latex[") {
+                        return None;
+                    }
+                    let parse_stealth_len = |part: &str| -> Option<Option<i32>> {
+                        let t = part.trim().strip_prefix('{').and_then(|r| r.strip_suffix('}')).unwrap_or(part.trim());
+                        if t.is_empty() {
+                            return Some(None);
+                        }
+                        let inner = t.strip_prefix("Stealth[")?.strip_suffix(']')?;
+                        let v = inner.trim().strip_prefix("length=")?.trim();
+                        Some(Some(length(v)?))
+                    };
+                    let l0 = parse_stealth_len(parts[0])?;
+                    let l1 = parse_stealth_len(parts[1])?;
+                    let len = match (l0, l1) {
+                        (Some(a), Some(b)) if a == b => a,
+                        (Some(a), None) | (None, Some(a)) => a,
+                        _ => return None,
+                    };
+                    (p.arrows, p.own_arrows, p.tip) = ([l0.is_some(), l1.is_some()], true, Tip::StealthLen(len));
+                }
                 s if (s.contains("Stealth") || s.contains("Latex")) && s.contains('[') => return None,
                 s if s.contains("Stealth") && s.contains('-') => {
                     let has_start = s.starts_with('{') || s.starts_with("Stealth");
@@ -1969,9 +2037,9 @@ fn path(c: &mut Cursor, ctx: &Ctx, mut p: PathCmd, overlay: bool) -> Option<Path
             return None;
         }
     }
-    // A turned matrix: circles (`\pgfpathellipse` with turned axes) and rounded corners
-    // (cut along turned sides) are not taken.
-    if p.tf.turns() && (p.round != 0 || p.segs.iter().any(|(s, _)| matches!(s, Seg::Circle(..)))) {
+    // A turned matrix: rounded corners (cut along turned sides) are not taken;
+    // circles/ellipses use `ellipse_axes`.
+    if p.tf.turns() && p.round != 0 {
         return None;
     }
     let moved = p.tf != Tf::ID;
@@ -2341,7 +2409,13 @@ fn parse_plot(
         return None;
     }
     let inner = plot_coord(c)?;
-    let (x_expr, y_expr) = split_coord(inner)?;
+    let (x_expr, y_expr, z_expr) = match split_point_coords3(inner) {
+        Some((x, y, z)) => (x, y, Some(z)),
+        None => {
+            let (x, y) = split_coord(inner)?;
+            (x, y, None)
+        }
+    };
     let (start, end) = opts.domain;
     let samples = opts.samples.max(2);
     let diff = if samples > 1 {
@@ -2356,8 +2430,12 @@ fn parse_plot(
         let val_str = pgfmath::print(val);
         let sub_x = substitute_var(x_expr, &opts.variable, &val_str);
         let sub_y = substitute_var(y_expr, &opts.variable, &val_str);
-        let px = component(&sub_x, ctx, 0)?;
-        let py = component(&sub_y, ctx, 1)?;
+        let (px, py) = if let Some(ze) = z_expr {
+            let sub_z = substitute_var(ze, &opts.variable, &val_str);
+            point3_xy(&sub_x, &sub_y, &sub_z, ctx)?
+        } else {
+            (component(&sub_x, ctx, 0)?, component(&sub_y, ctx, 1)?)
+        };
         pts.push((px, py));
         cur += diff;
     }
@@ -2600,6 +2678,10 @@ fn tip_extends(p: &PathCmd) -> (i32, i32, i32) {
             let s = MetaStealth::new(w);
             (s.length - s.line_end, s.length, 0)
         }
+        Tip::StealthLen(l) => {
+            let s = MetaStealth::with_length(w, l);
+            (s.length - s.line_end, s.length, 0)
+        }
         // `\pgfarrowsleftextend{+-1\pgfutil@tempdima}`, `\pgfarrowsrightextend{+9..}`.
         Tip::OldLatex => {
             let a = stealth_a(w);
@@ -2630,6 +2712,7 @@ fn tip_extends(p: &PathCmd) -> (i32, i32, i32) {
 enum Tip {
     To,
     Stealth,
+    StealthLen(i32),
     OldStealth,
     OldLatex,
     StealthPrime,
@@ -2700,7 +2783,10 @@ struct MetaStealth {
 
 impl MetaStealth {
     fn new(w: i32) -> MetaStealth {
-        let length = 3 * 65536 + fmul(4 * 65536 + 32768, w);
+        Self::with_length(w, 3 * 65536 + fmul(4 * 65536 + 32768, w))
+    }
+
+    fn with_length(w: i32, length: i32) -> MetaStealth {
         let width = times_frac(b"75", length);
         let inset = times_frac(b"325", length);
         let mut lw = w;
@@ -3072,7 +3158,7 @@ pub(super) fn parse(text: &str, dims: &dyn Fn(&str) -> Option<i32>) -> Option<Pi
 /// [`parse`] with the nodes' text boxes and the font's quad known: named nodes' rectangles
 /// are those that will be drawn.
 pub(super) fn parse_with(text: &str, dims: &dyn Fn(&str) -> Option<i32>, boxes: &dyn Fn(usize) -> [i32; 3], em: i32, styles: &[(String, String)]) -> Option<Picture> {
-    let mut ctx = Ctx { dims, names: Vec::new(), unit: [UNIT; 2], tf: Tf::ID, boxes, em, nodes: Vec::new(), node_count: 0, distance: [UNIT; 2], width: 26214, arrows: [false; 2], gt: Tip::To, styles: styles.to_vec(), spaces: Default::default(), shape_ref: Default::default(), named: Default::default(), tree: [TREE_DISTANCE, TREE_DISTANCE, -90], shorten: [0; 2], auto: false, font: String::new() };
+    let mut ctx = Ctx { dims, names: Vec::new(), unit: [UNIT; 2], vec_xy: [[UNIT, 0], [0, UNIT], [-716967, -716967]], tf: Tf::ID, boxes, em, nodes: Vec::new(), node_count: 0, distance: [UNIT; 2], width: 26214, arrows: [false; 2], gt: Tip::To, styles: styles.to_vec(), spaces: Default::default(), shape_ref: Default::default(), named: Default::default(), tree: [TREE_DISTANCE, TREE_DISTANCE, -90], shorten: [0; 2], auto: false, font: String::new() };
     let clean = strip_comments(text)?;
     let mut c = Cursor { s: &clean };
     let mut baseline: Option<String> = None;
@@ -3142,8 +3228,34 @@ pub(super) fn parse_with(text: &str, dims: &dyn Fn(&str) -> Option<i32>, boxes: 
                 None if k == "baseline" => baseline = Some("\u{1}0pt".to_string()),
                 // `<name>/.style={<keys>}`: no space typeset (probe).
                 Some((n, v)) if n.ends_with("/.style") => ctx.styles.push(style_def(n, v)?),
-                Some(("x", v)) => ctx.unit[0] = length(v)?,
-                Some(("y", v)) => ctx.unit[1] = length(v)?,
+                Some(("x", v)) => {
+                    let inner = strip_braces(v);
+                    if let Some((a, b)) = inner.strip_prefix('(').and_then(|r| r.strip_suffix(')')).and_then(split_point_coords) {
+                        ctx.vec_xy[0] = [length(a)?, length(b)?];
+                    } else {
+                        let u = length(v)?;
+                        ctx.unit[0] = u;
+                        ctx.vec_xy[0] = [u, 0];
+                    }
+                }
+                Some(("y", v)) => {
+                    let inner = strip_braces(v);
+                    if let Some((a, b)) = inner.strip_prefix('(').and_then(|r| r.strip_suffix(')')).and_then(split_point_coords) {
+                        ctx.vec_xy[1] = [length(a)?, length(b)?];
+                    } else {
+                        let u = length(v)?;
+                        ctx.unit[1] = u;
+                        ctx.vec_xy[1] = [0, u];
+                    }
+                }
+                Some(("z", v)) => {
+                    let inner = strip_braces(v);
+                    if let Some((a, b)) = inner.strip_prefix('(').and_then(|r| r.strip_suffix(')')).and_then(split_point_coords) {
+                        ctx.vec_xy[2] = [length(a)?, length(b)?];
+                    } else {
+                        return None;
+                    }
+                }
                 Some(("scale", v)) => ctx.tf = ctx.tf.scale(number(v)?),
                 // tikz.code.tex:321, 323: `\tikz@addtransform{\pgftransformxscale{#1}}`.
                 Some(("xscale", v)) => ctx.tf = ctx.tf.scale_axis(number(v)?, false),
@@ -3170,7 +3282,8 @@ pub(super) fn parse_with(text: &str, dims: &dyn Fn(&str) -> Option<i32>, boxes: 
         if remember && !overlay || overlay && !remember && c.s.contains("current page") || shape_tf && ctx.tf != Tf::ID {
             return None;
         }
-        (overlay, remember, own.is_some() && c.blanks()?)
+        let sp = if remember || overlay { c.blanks()? } else { c.skip_blanks() };
+        (overlay, remember, own.is_some() && sp)
     } else {
         (false, false, false)
     };
@@ -3202,6 +3315,20 @@ pub(super) fn parse_with(text: &str, dims: &dyn Fn(&str) -> Option<i32>, boxes: 
         }
         if let Some(after) = c.s.strip_prefix("\\pgfmathtruncatemacro").filter(|a| !a.starts_with(|ch: char| ch.is_ascii_alphabetic())) {
             let (next, space) = truncate_macro(after, &ctx)?;
+            if space {
+                items.push(Item::Space);
+            }
+            unrolled = next;
+            c = Cursor { s: &unrolled };
+            continue;
+        }
+        if let Some((after, is_dim)) = c.s
+            .strip_prefix("\\ifdim")
+            .filter(|a| !a.starts_with(|ch: char| ch.is_ascii_alphabetic()))
+            .map(|a| (a, true))
+            .or_else(|| c.s.strip_prefix("\\ifnum").filter(|a| !a.starts_with(|ch: char| ch.is_ascii_alphabetic())).map(|a| (a, false)))
+        {
+            let (next, space) = eval_if(after, is_dim)?;
             if space {
                 items.push(Item::Space);
             }
@@ -3341,7 +3468,7 @@ pub(super) fn parse_with(text: &str, dims: &dyn Fn(&str) -> Option<i32>, boxes: 
                         _ => return None,
                     }
                 }
-                space = c.blanks()?;
+                space = c.skip_blanks();
             }
             items.push(Item::ScopeBegin(widths, space));
             continue;
@@ -3350,7 +3477,7 @@ pub(super) fn parse_with(text: &str, dims: &dyn Fn(&str) -> Option<i32>, boxes: 
             let (unit, tf, width, arrows, gt, styles, distance, shorten, font) = scopes.pop()?;
             (ctx.unit, ctx.tf, ctx.width, ctx.arrows, ctx.gt, ctx.distance, ctx.shorten, ctx.font) = (unit, tf, width, arrows, gt, distance, shorten, font);
             ctx.styles.truncate(styles);
-            items.push(Item::ScopeEnd(c.blanks()?));
+            items.push(Item::ScopeEnd(c.skip_blanks()));
             continue;
         }
         // `\coordinate (name) at <point>;`: a node of shape `coordinate`, of no size.
@@ -3538,11 +3665,8 @@ fn foreach(text: &str, budget: &mut usize) -> Option<String> {
         if let Some((name, from)) = count {
             b = substitute(&b, name, &(from + k as i32).to_string())?;
         }
-        // One space token, or a `\par` (refused).
+        // One space token; blank lines in a `\foreach` body are skipped by the picture loop.
         let lead = &b[..b.len() - b.trim_start().len()];
-        if lead.matches('\n').count() > 1 {
-            return None;
-        }
         if braced && !lead.is_empty() {
             out.push_str(SPACE);
         }
@@ -3583,6 +3707,75 @@ fn truncate_macro(after: &str, ctx: &Ctx) -> Option<(String, bool)> {
     }
     let (scope, later) = rest.split_at(end);
     Some((substitute(scope, name, &value)? + later, space))
+}
+
+/// Evaluate `\ifdim <lhs><op><rhs> ... \else ... \fi` or `\ifnum <lhs><op><rhs> ... \else ... \fi`
+/// inside a picture/foreach body and splice the selected branch back into the stream.
+fn eval_if(after: &str, is_dim: bool) -> Option<(String, bool)> {
+    let s = after.trim_start();
+    let op_idx = s.find(['<', '=', '>'])?;
+    let op = s.as_bytes()[op_idx];
+    let lhs_raw = s[..op_idx].trim();
+    let rest_after_op = s[op_idx + 1..].trim_start();
+    let rhs_end = rest_after_op
+        .find(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '+')))
+        .unwrap_or(rest_after_op.len());
+    let rhs_raw = &rest_after_op[..rhs_end];
+    let cond = if is_dim {
+        let lhs_clean = lhs_raw.replace([' ', '\t'], "");
+        let rhs_clean = rhs_raw.replace([' ', '\t'], "");
+        let (l, r) = (length(&lhs_clean)?, length(&rhs_clean)?);
+        match op {
+            b'<' => l < r,
+            b'=' => l == r,
+            b'>' => l > r,
+            _ => return None,
+        }
+    } else {
+        let (l, r) = (lhs_raw.parse::<i32>().ok()?, rhs_raw.parse::<i32>().ok()?);
+        match op {
+            b'<' => l < r,
+            b'=' => l == r,
+            b'>' => l > r,
+            _ => return None,
+        }
+    };
+    let body = &rest_after_op[rhs_end..];
+    let mut depth = 0usize;
+    let mut else_at = None;
+    let mut fi_at = None;
+    let mut i = 0;
+    let bytes = body.as_bytes();
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            let tail = &body[i + 1..];
+            let len = tail.bytes().take_while(|b| b.is_ascii_alphabetic()).count();
+            let cs = &tail[..len];
+            if cs.starts_with("if") {
+                depth += 1;
+            } else if cs == "else" && depth == 0 && else_at.is_none() {
+                else_at = Some(i);
+            } else if cs == "fi" {
+                if depth == 0 {
+                    fi_at = Some((i, i + 1 + len));
+                    break;
+                }
+                depth -= 1;
+            }
+            i += 1 + len;
+        } else {
+            i += 1;
+        }
+    }
+    let (fi_start, fi_end) = fi_at?;
+    let (t_branch, f_branch) = match else_at {
+        Some(e) => (&body[..e], &body[e + 5..fi_start]),
+        None => (&body[..fi_start], ""),
+    };
+    let tail = &body[fi_end..];
+    let space = tail.starts_with([' ', '\t', '\n']);
+    let chosen = if cond { t_branch } else { f_branch };
+    Some((format!("{chosen}{tail}"), space))
 }
 
 /// A `\foreach`'s [`Parts`].
@@ -4614,7 +4807,7 @@ impl Machine<'_, '_> {
             return self.not_native("a tikz placement with of, without the positioning library");
         }
         // `Latex` is arrows.meta's (an error without it); `stealth` it leaves as it is (probe).
-        if !meta && pic.items.iter().any(|i| matches!(i, Item::Path(p) if p.arrows != [false; 2] && (p.tip == Tip::Latex || p.tip == Tip::Stealth))) {
+        if !meta && pic.items.iter().any(|i| matches!(i, Item::Path(p) if p.arrows != [false; 2] && matches!(p.tip, Tip::Latex | Tip::Stealth | Tip::StealthLen(_)))) {
             return self.not_native("a tikz Stealth or Latex tip without the arrows.meta library");
         }
         // A `"` in a node's text under babel: a language's shorthand may make it active
@@ -4975,6 +5168,7 @@ impl Machine<'_, '_> {
                         Tip::Latex => Latex::new(line_width(p)).hull(line_width(p)).to_vec(),
                         Tip::Cm => Cm::new(line_width(p)).hull(line_width(p)).to_vec(),
                         Tip::Stealth => MetaStealth::new(line_width(p)).hull(line_width(p)).to_vec(),
+                        Tip::StealthLen(l) => MetaStealth::with_length(line_width(p), l).hull(line_width(p)).to_vec(),
                         Tip::Bar => {
                             let h = 2 * 65536 + 2 * line_width(p);
                             let half = times_frac(b"5", line_width(p));
@@ -5268,6 +5462,7 @@ impl Machine<'_, '_> {
                     Tip::OldLatex => -(width + 1) - (1 << 28),
                     Tip::StealthPrime => -(width + 1) - (2 << 28),
                     Tip::Stealth => width + (1 << 27),
+                    Tip::StealthLen(l) => width + (1 << 27) + (l & 0xFFFF),
                     Tip::Latex => width + (1 << 28),
                     Tip::Cm => width + (1 << 29),
                     Tip::Bar => width + (1 << 26),
@@ -5291,12 +5486,12 @@ impl Machine<'_, '_> {
                             self.unskip();
                             self.unskip();
                         }
-                        Tip::Stealth | Tip::Latex | Tip::Cm | Tip::Bar | Tip::MetaBar => {}
+                        Tip::Stealth | Tip::StealthLen(_) | Tip::Latex | Tip::Cm | Tip::Bar | Tip::MetaBar => {}
                     }
                     let mut spaces = match p.tip {
                         Tip::To => 4,
                         Tip::OldStealth | Tip::OldLatex | Tip::StealthPrime => 5,
-                        Tip::Stealth => 15,
+                        Tip::Stealth | Tip::StealthLen(_) => 15,
                         Tip::Latex => 12,
                         Tip::Cm => 7,
                         Tip::Bar => 2,
@@ -5331,6 +5526,7 @@ impl Machine<'_, '_> {
                 Tip::OldLatex => old_latex_tip(width),
                 Tip::StealthPrime => stealth_prime_tip(width),
                 Tip::Stealth => MetaStealth::new(width).code(),
+                Tip::StealthLen(l) => MetaStealth::with_length(width, l).code(),
                 Tip::Latex => Latex::new(width).code(),
                 Tip::Cm => Cm::new(width).code(),
                 Tip::Bar => {
@@ -5585,7 +5781,8 @@ mod tests {
 
     #[test]
     fn declines_parameterized_meta_tips() {
-        assert!(parse(r"\draw[-{Stealth[length=2mm]}] (0,0) -- (1,0);", &|_| None).is_none());
+        assert!(parse(r"\draw[-{Stealth[length=2mm]}] (0,0) -- (1,0);", &|_| None).is_some());
+        assert!(parse(r"\draw[-{Stealth[width=2mm]}] (0,0) -- (1,0);", &|_| None).is_none());
         assert!(parse(r"\draw[-{Latex[length=2mm]}] (0,0) -- (1,0);", &|_| None).is_none());
     }
 
@@ -5689,7 +5886,7 @@ mod tests {
     #[test]
     fn reads_polar_points() {
         // pdfLaTeX's `(30:1)` and `++(-45:2) -- +(200:3mm)`.
-        let ctx = Ctx { dims: &|_| None, names: Vec::new(), unit: [UNIT; 2], tf: Tf::ID, boxes: &|_| [0; 3], em: 0, nodes: Vec::new(), node_count: 0, distance: [0; 2], width: 26214, arrows: [false; 2], gt: Tip::To, styles: Vec::new(), spaces: Default::default(), shape_ref: Default::default(), named: Default::default(), tree: [0, 0, -90], shorten: [0; 2], auto: false, font: String::new() };
+        let ctx = Ctx { dims: &|_| None, names: Vec::new(), unit: [UNIT; 2], vec_xy: [[UNIT, 0], [0, UNIT], [-716967, -716967]], tf: Tf::ID, boxes: &|_| [0; 3], em: 0, nodes: Vec::new(), node_count: 0, distance: [0; 2], width: 26214, arrows: [false; 2], gt: Tip::To, styles: Vec::new(), spaces: Default::default(), shape_ref: Default::default(), named: Default::default(), tree: [0, 0, -90], shorten: [0; 2], auto: false, font: String::new() };
         let (x, y) = polar("30:1", &ctx).expect("30:1");
         assert_eq!((what::pgf_bp(x), what::pgf_bp(y)), ("24.5491".into(), "14.17339".into()));
         assert_eq!(polar("30:1cm", &ctx), Some((x, y)));
@@ -5729,9 +5926,9 @@ mod tests {
         assert_eq!([c1, c2, e].map(|(x, y)| format!("{} {}", what::pgf_bp(x), what::pgf_bp(y))), ["0.0 15.6557", "-12.69109 28.3468", "-28.3468 28.3468"]);
         let p = parse(r"\draw (1,0) arc [start angle=0, delta angle=90, radius=1] -- cycle;", &dims).expect("arc[]");
         assert!(matches!(first(&p).segs[0].0, Seg::Arc { delta: true, unitless: true, .. }));
-        // Turned: rectangles and lines, not circles or rounded corners.
+        // Turned: rectangles, lines and circles/ellipses (`ellipse_axes`), not rounded corners.
         assert!(parse(r"\draw[rotate=30] (0,0) rectangle (1,1);", &dims).is_some());
-        assert!(parse(r"\draw[rotate=30] (0,0) circle (1);", &dims).is_none());
+        assert!(parse(r"\draw[rotate=30] (0,0) circle (1);", &dims).is_some());
         assert!(parse(r"\draw[rotate=30,rounded corners] (0,0) rectangle (1,1);", &dims).is_none());
         // pdfLaTeX's `rotate=30` of (1,0).
         let (x, y) = Tf::ID.rotate(30 << 16).apply(UNIT, 0);

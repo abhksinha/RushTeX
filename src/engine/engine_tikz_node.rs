@@ -684,9 +684,10 @@ pub(super) fn parse(c: &mut Cursor, ctx: &mut Ctx, overlay: bool) -> Option<Node
     // text and shape stay.
     if ctx.tf != super::Tf::ID {
         let Pt::At(x, y) = n.at else { return None };
+        let pure_shift = !ctx.tf.turns() && ctx.tf.aa == 1 << 16 && ctx.tf.bb == 1 << 16;
         // A label's point is taken back through the inverse and out again (rounding): not
-        // taken.
-        if n.of.is_some() || n.place.is_some() || !n.labels.is_empty() {
+        // taken. `n.place` (e.g. `below=2pt`) is invariant under pure translation.
+        if n.of.is_some() || (!pure_shift && n.place.is_some()) || !n.labels.is_empty() {
             return None;
         }
         let (x, y) = ctx.tf.apply(x, y);
@@ -1491,7 +1492,7 @@ mod tests {
     use super::*;
 
     fn ctx() -> Ctx<'static> {
-        Ctx { dims: &|_| None, names: Vec::new(), unit: [super::super::UNIT; 2], tf: super::super::Tf::ID, boxes: &|_| [0; 3], em: 0, nodes: Vec::new(), node_count: 0, distance: [0; 2], width: 26214, arrows: [false; 2], gt: super::super::Tip::To, styles: Vec::new(), spaces: Default::default(), shape_ref: Default::default(), named: Default::default(), tree: [0, 0, -90], shorten: [0; 2], auto: false, font: String::new() }
+        Ctx { dims: &|_| None, names: Vec::new(), unit: [super::super::UNIT; 2], vec_xy: [[super::super::UNIT, 0], [0, super::super::UNIT], [-716967, -716967]], tf: super::super::Tf::ID, boxes: &|_| [0; 3], em: 0, nodes: Vec::new(), node_count: 0, distance: [0; 2], width: 26214, arrows: [false; 2], gt: super::super::Tip::To, styles: Vec::new(), spaces: Default::default(), shape_ref: Default::default(), named: Default::default(), tree: [0, 0, -90], shorten: [0; 2], auto: false, font: String::new() }
     }
 
     #[test]

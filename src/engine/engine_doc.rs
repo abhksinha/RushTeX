@@ -692,7 +692,7 @@ const NO_EFFECT_PACKAGES: &[&str] = &["inputenc", "iftex", "centernot"];
 /// Packages `use_package` and `load_package` take by name with code of their own, outside
 /// [`DRIVER_PACKAGES`] and the native tables: babel (`babel_load`), fontenc (`font_encoding`),
 /// makeidx (no register), memoir's emulated epigraph, scrlttr2's ragged2e.
-const NAMED_PACKAGES: &[&str] = &["babel", "fontenc", "makeidx", "epigraph", "ragged2e", "flushend"];
+const NAMED_PACKAGES: &[&str] = &["babel", "fontenc", "makeidx", "epigraph", "ragged2e", "flushend", "standalone"];
 
 /// Every package name the native job can take (some only with given options or classes):
 /// [`DRIVER_PACKAGES`], the native tables (`data_kernel::packages`), [`NO_EFFECT_PACKAGES`]
@@ -1100,6 +1100,7 @@ const KERNEL_NATIVES: &[(&str, Native)] = &[
     ("rt@flushend", |m| if let Some(d) = m.doc.as_mut() { d.pkg.flushend = true; }),
     ("rt@raggedend", |m| if let Some(d) = m.doc.as_mut() { d.pkg.flushend = false; }),
     ("rt@flushend_end", |m| m.flushend_balance()),
+    ("input", |m| m.input_file()),
     ("rt@setcolor", |m| {
         let c = m.current_color();
         m.color_stack(Some(&c));
@@ -2473,6 +2474,7 @@ const WORDS: &[&str] = &[
     "ProvideDocumentCommand",
     "DeclareDocumentCommand",
     "AddToHook",
+    "input",
     "IfBooleanTF",
     "IfBooleanT",
     "IfBooleanF",
@@ -20070,6 +20072,81 @@ impl Machine<'_, '_> {
         self.back_list(&after);
     }
 
+    /// Runtime `\input{file}` / `\input file` (used when `splice_inputs` could not splice
+    /// it, e.g. inside macro arguments): reads the file once and pushes it onto `self.input`
+    /// (`O(1)` frame push, non-recursive). When `standalone` is loaded and the file has a
+    /// `standalone` `\documentclass`, strips its preamble/document wrapper in one linear scan.
+    fn input_file(&mut self) {
+        let next = self.next_unblank();
+        let braced = next.is_some_and(|t| t.cat() == Some(Cat::BeginGroup));
+        if let Some(t) = next {
+            self.input.back(t);
+        }
+        let raw = if braced {
+            let mut arg = Vec::new();
+            self.read_arg(&mut arg);
+            Self::plain_text(&arg)
+        } else {
+            let mut s = String::new();
+            while let Some(t) = self.get_x_token(false) {
+                if t.t.cs_id().is_none() && !t.t.chr().is_ascii_whitespace() {
+                    s.push(t.t.chr());
+                } else {
+                    if !matches!(t.t.cat(), Some(Cat::Space)) {
+                        self.input.back(t.t);
+                    }
+                    break;
+                }
+            }
+            (!s.is_empty()).then_some(s)
+        };
+        let Some(name) = raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+            return self.not_native("an \\input with no file name");
+        };
+        let leaf = name.rsplit('/').next().unwrap_or(&name);
+        let (path, bytes) = {
+            let Some(read) = self.read_file.as_ref() else {
+                return self.not_native("an \\input file not found");
+            };
+            if !leaf.contains('.') {
+                let tex_path = format!("{name}.tex");
+                match read(&tex_path) {
+                    Some(b) => (tex_path, b),
+                    None => match read(&name) {
+                        Some(b) => (name, b),
+                        None => return self.not_native("an \\input file not found"),
+                    },
+                }
+            } else {
+                match read(&name) {
+                    Some(b) => (name, b),
+                    None => return self.not_native("an \\input file not found"),
+                }
+            }
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            return self.not_native("a non-UTF-8 \\input file");
+        };
+        let body = if text.contains("\\documentclass") {
+            let has_standalone = self.doc.as_ref().is_some_and(|d| d.packages.contains(&"standalone"));
+            if !has_standalone {
+                return self.not_native("a standalone \\input without the standalone package");
+            }
+            let Some(begin) = text.find("\\begin{document}") else {
+                return self.not_native("a standalone \\input without \\begin{document}");
+            };
+            let rest = &text[begin + "\\begin{document}".len()..];
+            let Some(end) = rest.find("\\end{document}") else {
+                return self.not_native("a standalone \\input without \\end{document}");
+            };
+            let inner = rest[..end].trim();
+            format!("{inner} ")
+        } else {
+            text
+        };
+        self.input.push_file(body, Some(path));
+    }
+
     /// `\textcolor[model]{spec}{text}`: `\leavevmode{\color[model]{spec}text}`.
     fn text_color(&mut self) {
         if self.leave_vmode() {
@@ -20197,6 +20274,12 @@ impl Machine<'_, '_> {
         if name == "flushend" {
             if let Some(d) = self.doc.as_mut() {
                 d.pkg.flushend = true;
+            }
+            return;
+        }
+        if name == "standalone" {
+            if let Some(d) = self.doc.as_mut() {
+                d.packages.push("standalone");
             }
             return;
         }
@@ -21642,8 +21725,8 @@ fn calc_expression(value: &str) -> bool {
 /// Package `name` and the packages it loads, into `loaded` (each once, after its own loads);
 /// `false` if one of them has no native table.
 fn require(name: &str, loaded: &mut Vec<&'static str>) -> bool {
-    if name == "flushend" {
-        loaded.push("flushend");
+    if matches!(name, "flushend" | "standalone") {
+        loaded.push(if name == "flushend" { "flushend" } else { "standalone" });
         return true;
     }
     if NO_EFFECT_PACKAGES.contains(&name) {
@@ -22746,5 +22829,15 @@ mod tests {
         assert_eq!(super::newtx_math_sizes("11"), Some(("10.95", "8", "6.1")));
         assert_eq!(super::newtx_math_sizes("12"), Some(("12", "8.8", "6.6")));
         assert_eq!(super::newtx_math_sizes("5"), Some(("5.5", "5.5", "5.5")));
+    }
+
+    #[test]
+    fn runtime_input_and_standalone_compile_natively() {
+        let tex = r"\documentclass{article}\usepackage{standalone}\newcommand{\fig}[1]{\input{#1}}\begin{document}Before \fig{subfig} after.\end{document}";
+        let sub = r"\documentclass[tikz]{standalone}\begin{document}hello standalone\end{document}";
+        let read = |name: &str| (name == "subfig.tex").then(|| sub.as_bytes().to_vec());
+        let out = run(tex, 0, Some(&read)).expect("runtime input + standalone should compile");
+        assert!(out.pdf.starts_with(b"%PDF-"));
+        assert_eq!(out.pages, 1);
     }
 }

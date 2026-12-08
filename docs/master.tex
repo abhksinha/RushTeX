@@ -629,6 +629,7 @@ fixed 9-slot descriptor and dispatch in $O(1)$ time with \verb|\IfBooleanTF| and
 \begin{rtdocnote}[Architecture]
 Fixed-slot \texttt{ltcmd} dispatch avoids recursive argument scanning.
 \end{rtdocnote}
+Runtime \verb|\input| inside macro arguments pushes the file onto \TeX's input stack in $O(1)$ time, and with \texttt{standalone} loaded, strips the subfile's wrapper in one linear pass.
 
 \subsection{Index entries}\label{sec:index}
 \index{index entries}An index entry\index{entry} is written to the index file and set

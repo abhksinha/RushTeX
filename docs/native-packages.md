@@ -95,6 +95,7 @@ As of 2026-11-19: 14 classes, 119 packages.
 | `parskip` | no options; with `\tableofcontents`, `\listoffigures`, `\listoftables` (its `\@starttoc` patch) | with amsthm |
 | `multicol` | `multicols`, `multicols*`, balancing, page breaks, `\columnbreak` | |
 | `flushend` | `\flushend`, `\raggedend`, last-page two-column balancing via `\vsplit` | `\atColsBreak`, `\atColsEnd`, `\showcolsendrule` |
+| `standalone` | `\usepackage{standalone}`, strips `standalone` preamble/document wrappers on runtime `\input` | standalone as top-level class |
 | `enumitem` | keys on `enumerate`/`itemize`, `\setlist` in the preamble (lengths, `nosep`, `leftmargin=*`, `label`); option `shortlabels` | `\newlist`, `align`, `font`, `widest`, `resume`, other options |
 | `indentfirst` | indents the first paragraph after a heading | |
 | `placeins` | `\FloatBarrier` (no options) | options (`section`, `above`, `below`) |

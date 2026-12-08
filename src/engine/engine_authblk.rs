@@ -55,22 +55,22 @@ impl Default for Authblk {
     }
 }
 
-/// After `\author` or `\affil`: whether the call is `[mark]{text}` or `{text}` of plain text
-/// the native job takes (letters, digits, spaces, punctuation; the text is scanned on as text).
+/// After `\author` or `\affil`: whether the call is `[mark]{text}` or `{text}` (the text is
+/// scanned on as text by `predict`).
 pub(super) fn call_ok(after: &str) -> bool {
-    let plain = |s: &str, extra: &str| !s.trim().is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c) || c as u32 >= 0x80);
+    let plain_mark = |s: &str| !s.trim().is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "*,".contains(c));
     let after = after.trim_start();
     let rest = if let Some(r) = after.strip_prefix('[') {
         let Some((mark, rest)) = r.split_once(']') else { return false };
-        if !plain(mark, "*,") {
+        if !plain_mark(mark) {
             return false;
         }
         rest.trim_start()
     } else {
         after
     };
-    let Some((text, _)) = rest.strip_prefix('{').and_then(|r| r.split_once('}')) else { return false };
-    plain(text, " \t\r\n.,;:-'()/")
+    let Some(r) = rest.strip_prefix('{') else { return false };
+    super::balanced(r).is_some()
 }
 
 impl Machine<'_, '_> {
@@ -88,8 +88,8 @@ impl Machine<'_, '_> {
         let mark = if has_mark { self.bracket_arg() } else { Vec::new() };
         let mut text = Vec::new();
         self.read_arg(&mut text);
-        if (has_mark && mark.is_empty()) || mark.iter().chain(&text).any(|t| t.cs_id().is_some()) {
-            return self.not_native("authblk: a command in an author or affiliation");
+        if (has_mark && mark.is_empty()) || mark.iter().any(|t| t.cs_id().is_some()) {
+            return self.not_native("authblk: a command in an author or affiliation mark");
         }
         let note_toks = if !affil {
             let newaffil = self.doc.as_ref().and_then(|d| d.authblk.as_deref()).is_some_and(|a| a.newaffil);

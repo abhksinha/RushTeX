@@ -963,10 +963,16 @@ impl Machine<'_, '_> {
     fn post_line_break(&mut self, par: &[Node], breaks: &[Option<u32>], shape: &Shape, left: Glue, prev_graf: i32, display: bool) {
         let right = self.gp(RIGHT_SKIP);
         let protrude = self.ip(PDF_PROTRUDE_CHARS) > 0;
+        let adjust_spacing = self.ip(PDF_ADJUST_SPACING) > 0;
+        let inter_pen = self.ip(INTER_LINE_PENALTY);
+        let club_pen = self.ip(CLUB_PENALTY);
+        let widow_pen = self.ip(if display { DISPLAY_WIDOW_PENALTY } else { WIDOW_PENALTY });
+        let broken_pen = self.ip(BROKEN_PENALTY);
         let best_line = prev_graf + 1 + breaks.len() as i32;
         let mut pos = 0usize;
         // §882: a discretionary's post-break text, which begins the next line.
         let mut carry: Vec<Node> = Vec::new();
+        let mut adj_buf: Vec<Node> = Vec::new();
         for (j, &at) in breaks.iter().enumerate() {
             let cur_line = prev_graf + 1 + j as i32;
             let line_start = self.cur.len();
@@ -1059,29 +1065,33 @@ impl Machine<'_, '_> {
             // §889: packaged to the line's width, shifted by its indent.
             let (indent, width) = shape.line(cur_line);
             // pdfTeX's font expansion of the line (`hpack` with `cal_expand_ratio`).
-            if self.ip(PDF_ADJUST_SPACING) > 0 {
+            if adjust_spacing {
                 self.expand_line(line_start, width);
             }
-            self.adjust = Some(Vec::new());
+            adj_buf.clear();
+            self.adjust = Some(std::mem::take(&mut adj_buf));
             let mut b = self.hpack(line_start, width, true);
             b.shift = indent;
             let idx = self.e.nodes.add_box(b);
             self.just_box = idx;
             self.append_to_vlist(idx);
-            if let Some(mut adj) = self.adjust.take() {
-                self.cur.append(&mut adj);
+            if let Some(adj) = self.adjust.take() {
+                adj_buf = adj;
+                if !adj_buf.is_empty() {
+                    self.cur.append(&mut adj_buf);
+                }
             }
             // §890: the penalty between this line and the next.
             if cur_line + 1 != best_line {
-                let mut pen = self.ip(INTER_LINE_PENALTY);
+                let mut pen = inter_pen;
                 if cur_line == prev_graf + 1 {
-                    pen += self.ip(CLUB_PENALTY);
+                    pen += club_pen;
                 }
                 if cur_line + 2 == best_line {
-                    pen += self.ip(if display { DISPLAY_WIDOW_PENALTY } else { WIDOW_PENALTY });
+                    pen += widow_pen;
                 }
                 if disc_break {
-                    pen += self.ip(BROKEN_PENALTY);
+                    pen += broken_pen;
                 }
                 if pen != 0 {
                     self.cur.push(Node::new(Kind::Penalty, pen));

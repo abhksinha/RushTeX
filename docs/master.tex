@@ -119,6 +119,8 @@
 \newcommand{\rtvec}[2][n]{(#2_1,\dots,#2_{#1})}
 \newcommand*{\rtgreet}[1][world]{hello, #1}
 \newenvironment{rtremark}[1][Remark]{\par\noindent\textbf{#1.}\ \itshape}{\par}
+\NewDocumentCommand{\rtxpair}{s O{:} m}{\IfBooleanTF{#1}{\textbf{#3}}{#3}#2}
+\NewDocumentEnvironment{rtdocnote}{O{Note}}{\par\noindent\textbf{#1.}\ }{\par}
 \newif\ifrtdraft
 \makeatletter
 \newcommand{\rttitleagain}{[\@title\@date]}
@@ -616,6 +618,17 @@ assignments, at the head of a list:
 \item one item,
 \item and another, with no space between.
 \end{itemize}
+
+Modern \LaTeX{} definitions (\verb|\NewDocumentCommand|, \verb|\RenewDocumentCommand|,
+\verb|\ProvideDocumentCommand|, \verb|\DeclareDocumentCommand|, and their
+\texttt{*Environment} forms) compile directly without \texttt{expl3} macro loops:
+\texttt{m}-only specifications lower to plain \verb|\long\def| macros, while
+specifications with \texttt{o}, \texttt{O\{default\}}, or \texttt{s} pack into a
+fixed 9-slot descriptor and dispatch in $O(1)$ time with \verb|\IfBooleanTF| and
+\verb|\IfNoValueTF|. Thus \rtxpair{ltcmd} \rtxpair*[!]{O(1)} works natively:
+\begin{rtdocnote}[Architecture]
+Fixed-slot \texttt{ltcmd} dispatch avoids recursive argument scanning.
+\end{rtdocnote}
 
 \subsection{Index entries}\label{sec:index}
 \index{index entries}An index entry\index{entry} is written to the index file and set

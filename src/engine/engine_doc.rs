@@ -1132,6 +1132,19 @@ const KERNEL_NATIVES: &[(&str, Native)] = &[
     ("mbox", |m| m.mbox()),
     ("newcommand", |m| m.new_command(false)),
     ("renewcommand", |m| m.new_command(true)),
+    ("NewDocumentCommand", |m| m.new_document_command(userdef::DefMode::New)),
+    ("RenewDocumentCommand", |m| m.new_document_command(userdef::DefMode::Renew)),
+    ("ProvideDocumentCommand", |m| m.new_document_command(userdef::DefMode::Provide)),
+    ("DeclareDocumentCommand", |m| m.new_document_command(userdef::DefMode::Declare)),
+    ("IfBooleanTF", |m| m.if_boolean(true, true)),
+    ("IfBooleanT", |m| m.if_boolean(true, false)),
+    ("IfBooleanF", |m| m.if_boolean(false, true)),
+    ("IfNoValueTF", |m| m.if_novalue(false, true, true)),
+    ("IfNoValueT", |m| m.if_novalue(false, true, false)),
+    ("IfNoValueF", |m| m.if_novalue(false, false, true)),
+    ("IfValueTF", |m| m.if_novalue(true, true, true)),
+    ("IfValueT", |m| m.if_novalue(true, true, false)),
+    ("IfValueF", |m| m.if_novalue(true, false, true)),
     ("title", |m| {
         (m.hooks().title)(m);
         m.title_macro(0);
@@ -1353,6 +1366,10 @@ const KERNEL_NATIVES: &[(&str, Native)] = &[
     ("rt@framekern", |m| m.frame_kern()),
     ("newenvironment", |m| m.new_environment()),
     ("renewenvironment", |m| m.new_environment()),
+    ("NewDocumentEnvironment", |m| m.new_document_environment(userdef::DefMode::New)),
+    ("RenewDocumentEnvironment", |m| m.new_document_environment(userdef::DefMode::Renew)),
+    ("ProvideDocumentEnvironment", |m| m.new_document_environment(userdef::DefMode::Provide)),
+    ("DeclareDocumentEnvironment", |m| m.new_document_environment(userdef::DefMode::Declare)),
     ("hrulefill", |m| m.fill_leaders(false)),
     ("dotfill", |m| m.fill_leaders(true)),
     ("rt@framebox", |m| m.frame_box()),
@@ -2221,6 +2238,10 @@ const WORDS: &[&str] = &[
     "telephone",
     "newenvironment",
     "renewenvironment",
+    "NewDocumentEnvironment",
+    "RenewDocumentEnvironment",
+    "ProvideDocumentEnvironment",
+    "DeclareDocumentEnvironment",
     "textmu",
     "textohm",
     "textcelsius",
@@ -2443,6 +2464,19 @@ const WORDS: &[&str] = &[
     "mbox",
     "newcommand",
     "renewcommand",
+    "NewDocumentCommand",
+    "RenewDocumentCommand",
+    "ProvideDocumentCommand",
+    "DeclareDocumentCommand",
+    "IfBooleanTF",
+    "IfBooleanT",
+    "IfBooleanF",
+    "IfNoValueTF",
+    "IfNoValueT",
+    "IfNoValueF",
+    "IfValueTF",
+    "IfValueT",
+    "IfValueF",
     "title",
     "author",
     "date",
@@ -2760,6 +2794,8 @@ struct Packages {
     own_names: u8,
     /// The document's `\AtBeginDocument` code, in order (`userdef::at_begin_document`).
     begin_hook: Vec<Token>,
+    /// `ltcmd` (`\NewDocumentCommand`/`\NewDocumentEnvironment`) `O(1)` descriptor table.
+    xparse: userdef::XparseTable,
     /// The document's `\AddToHook{shipout/background}` code, in order (`userdef::add_to_hook`),
     /// the nodes it typeset for the page being shipped (`userdef::output_background`) and
     /// whether they are ready.
@@ -3344,7 +3380,7 @@ fn well_formed_from(body: &str, from: Option<(&WellState, usize)>, mut marks: Op
                 // argument: read on, `\begin{matrix}` after it too.
                 long_arg = matches!(name, "parbox" | "footnote" | "footnotetext" | "marginpar");
                 after_cs = !matches!(name, "left" | "right" | "middle" | "big" | "Big" | "bigg" | "Bigg" | "bigl" | "Bigl" | "biggl" | "Biggl" | "bigr" | "Bigr" | "biggr" | "Biggr" | "bigm" | "Bigm" | "biggm" | "Biggm");
-                if matches!(name, "newcommand" | "renewcommand" | "providecommand" | "newenvironment" | "renewenvironment" | "def" | "gdef" | "edef" | "xdef" | "long" | "DeclareRobustCommand" | "NewDocumentCommand" | "RenewDocumentCommand" | "NewDocumentEnvironment") {
+                if matches!(name, "newcommand" | "renewcommand" | "providecommand" | "newenvironment" | "renewenvironment" | "def" | "gdef" | "edef" | "xdef" | "long" | "DeclareRobustCommand" | "NewDocumentCommand" | "RenewDocumentCommand" | "ProvideDocumentCommand" | "DeclareDocumentCommand" | "NewDocumentEnvironment" | "RenewDocumentEnvironment" | "ProvideDocumentEnvironment" | "DeclareDocumentEnvironment") {
                     defining = true;
                 }
                 // A control word's following spaces and line end are skipped (§354).
@@ -5081,11 +5117,12 @@ fn scan_from<'a>(src: &'a str, block: &mut dyn FnMut(&'a str, &'a str) -> bool, 
                         continue;
                     }
                     defined.push(name);
-                } else if matches!(name, "newcommand" | "renewcommand" | "providecommand" | "let" | "def" | "DeclareMathOperator" | "DeclarePairedDelimiter" | "DeclarePairedDelimiterX") {
+                } else if matches!(name, "newcommand" | "renewcommand" | "providecommand" | "NewDocumentCommand" | "RenewDocumentCommand" | "ProvideDocumentCommand" | "DeclareDocumentCommand" | "let" | "def" | "DeclareMathOperator" | "DeclarePairedDelimiter" | "DeclarePairedDelimiterX") {
                     define_next = true;
-                    provide = name == "providecommand";
+                    provide = matches!(name, "providecommand" | "ProvideDocumentCommand");
                     if name != "let" {
-                        def_end = def_end.max(def_text_end(&rest[n..], name == "def").map_or(0, |k| i + 1 + n + k));
+                        let ltcmd = matches!(name, "NewDocumentCommand" | "RenewDocumentCommand" | "ProvideDocumentCommand" | "DeclareDocumentCommand");
+                        def_end = def_end.max(def_text_end(&rest[n..], name == "def", ltcmd).map_or(0, |k| i + 1 + n + k));
                     }
                 } else if name == "PassOptionsToPackage" {
                     // `{options}{packages}`, each option one with the same effect as none for
@@ -5490,7 +5527,7 @@ fn scan_from<'a>(src: &'a str, block: &mut dyn FnMut(&'a str, &'a str) -> bool, 
                         }
                         _ => stop("newtcolorbox", &mut blocked)?,
                     }
-                } else if matches!(name, "newenvironment" | "renewenvironment") {
+                } else if matches!(name, "newenvironment" | "renewenvironment" | "NewDocumentEnvironment" | "RenewDocumentEnvironment" | "ProvideDocumentEnvironment" | "DeclareDocumentEnvironment") {
                     // `\newenvironment{name}[n]{begin}{end}` in the preamble (`new_environment`):
                     // `\name` and `\endname` are the document's macros, their texts scanned as
                     // text. A name the native job has or reads goes to the engine.
@@ -5954,7 +5991,7 @@ fn bracketed(s: &str) -> Option<&str> {
 /// definition's text, `*{\name}[n][default]{text}` or `\name#1#2{text}`; `None` for any other
 /// form (`\def`'s delimited parameters among them). A `\` takes the next byte with it; a
 /// `%` the rest of its line.
-fn def_text_end(s: &str, def: bool) -> Option<usize> {
+fn def_text_end(s: &str, def: bool, ltcmd: bool) -> Option<usize> {
     let b = s.as_bytes();
     let ws = |mut k: usize| {
         while b.get(k).is_some_and(|c| c.is_ascii_whitespace()) {
@@ -5977,9 +6014,15 @@ fn def_text_end(s: &str, def: bool) -> Option<usize> {
             Some(b'{') => ws(k + 1 + balanced(&s[k + 1..])? + 1),
             _ => ws(cs(k)?),
         };
-        for _ in 0..2 {
-            if b.get(k) == Some(&b'[') {
-                k = ws(k + 1 + s[k + 1..].find(']')? + 1);
+        if ltcmd {
+            if b.get(k) == Some(&b'{') {
+                k = ws(k + 1 + balanced(&s[k + 1..])? + 1);
+            }
+        } else {
+            for _ in 0..2 {
+                if b.get(k) == Some(&b'[') {
+                    k = ws(k + 1 + s[k + 1..].find(']')? + 1);
+                }
             }
         }
     }
@@ -7679,7 +7722,7 @@ fn predict_from(src: &str, slashes: &[usize], mut inc: Option<&mut prescan::Pred
                             equation -= 1;
                         }
                     }
-                    _ if scan_list(name) & IN_WORDS != 0 && !matches!(name, "newcommand" | "renewcommand" | "providecommand") => {}
+                    _ if scan_list(name) & IN_WORDS != 0 && !matches!(name, "newcommand" | "renewcommand" | "providecommand" | "NewDocumentCommand" | "RenewDocumentCommand" | "ProvideDocumentCommand" | "DeclareDocumentCommand") => {}
                     // `\def\name`: the name is `quiet` or `loud` as any defined macro.
                     "def" => {}
                     // `{\let\thefootnote\relax\footnote{..}}`: a name no count reads made a
@@ -7722,7 +7765,7 @@ fn predict_from(src: &str, slashes: &[usize], mut inc: Option<&mut prescan::Pred
                     // A body's `\renewcommand{\labelitemi}{--}`: a name whose every text
                     // numbers nothing (`quiet_macros`), as `\def`'s; the name without braces too
                     // (`\newcommand\eps \epsilon`).
-                    "newcommand" | "renewcommand" | "providecommand" if arg().and_then(|a| a.strip_prefix('\\')).is_some_and(|a| quiet.contains(&a) && !loud.contains(&a) || a == "@biblabel") || rest[n..].trim_start().starts_with("\\@biblabel") || rest[n..].trim_start_matches('*').strip_prefix('\\').map(|r| &r[..r.bytes().take_while(u8::is_ascii_alphabetic).count()]).is_some_and(|a| !a.is_empty() && quiet.contains(&a) && !loud.contains(&a)) => {}
+                    "newcommand" | "renewcommand" | "providecommand" | "NewDocumentCommand" | "RenewDocumentCommand" | "ProvideDocumentCommand" | "DeclareDocumentCommand" if arg().and_then(|a| a.strip_prefix('\\')).is_some_and(|a| quiet.contains(&a) && !loud.contains(&a) || a == "@biblabel") || rest[n..].trim_start().starts_with("\\@biblabel") || rest[n..].trim_start_matches('*').strip_prefix('\\').map(|r| &r[..r.bytes().take_while(u8::is_ascii_alphabetic).count()]).is_some_and(|a| !a.is_empty() && quiet.contains(&a) && !loud.contains(&a)) => {}
                     // `\makeatletter\renewcommand\@biblabel[1]{#1.}\makeatother` before the
                     // bibliography: the label numbers nothing.
                     "makeatletter" | "makeatother" => {}
@@ -7904,14 +7947,14 @@ fn quiet_macros<'a>(preamble: &'a str, slashes: &[usize], operators: &[&str]) ->
     let mut rest = preamble;
     // The first of the commands in `rest`: from backslash to backslash (`slashes`, each of
     // `preamble`'s), not a search of the rest of the text for each command.
-    const DEFS: [&str; 7] = ["\\newcommand", "\\renewcommand", "\\providecommand", "\\def", "\\newenvironment", "\\renewenvironment", "\\newtcolorbox"];
+    const DEFS: [&str; 15] = ["\\newcommand", "\\renewcommand", "\\providecommand", "\\def", "\\newenvironment", "\\renewenvironment", "\\newtcolorbox", "\\NewDocumentCommand", "\\RenewDocumentCommand", "\\ProvideDocumentCommand", "\\DeclareDocumentCommand", "\\NewDocumentEnvironment", "\\RenewDocumentEnvironment", "\\ProvideDocumentEnvironment", "\\DeclareDocumentEnvironment"];
     let b = preamble.as_bytes();
     let mut j = 0;
     let mut first = |rest: &str| {
         let from = offset(preamble, rest);
         while let Some(&at) = slashes.get(j) {
             j += 1;
-            if at < from || !matches!(b.get(at + 1), Some(b'n' | b'r' | b'p' | b'd')) {
+            if at < from || !matches!(b.get(at + 1), Some(b'n' | b'r' | b'p' | b'd' | b'N' | b'R' | b'P' | b'D')) {
                 continue;
             }
             if let Some(d) = DEFS.iter().find(|d| b[at..].starts_with(d.as_bytes())) {
@@ -7922,11 +7965,13 @@ fn quiet_macros<'a>(preamble: &'a str, slashes: &[usize], operators: &[&str]) ->
     };
     while let Some(k) = first(rest) {
         let def = k.1 == 4;
+        let cmd_str = &rest[k.0..];
+        let ltcmd = cmd_str.starts_with("\\NewDocument") || cmd_str.starts_with("\\RenewDocument") || cmd_str.starts_with("\\ProvideDocument") || cmd_str.starts_with("\\DeclareDocument");
         // (`\providecommand` is as long as `\newenvironment`.)
-        let env = rest[k.0..].starts_with("\\newenvironment") || rest[k.0..].starts_with("\\renewenvironment");
+        let env = cmd_str.starts_with("\\newenvironment") || cmd_str.starts_with("\\renewenvironment") || (ltcmd && cmd_str.ends_with("Environment") || cmd_str[..k.1].ends_with("Environment"));
         // tcolorbox's `\newtcolorbox{name}[n][default]{options}`: `name` an environment whose
         // text is its options.
-        let tcb = rest[k.0..].starts_with("\\newtcolorbox");
+        let tcb = cmd_str.starts_with("\\newtcolorbox");
         let r = rest[k.0 + k.1..].trim_start_matches('*').trim_start();
         rest = r;
         let (name, mut r) = if env || tcb {
@@ -7960,12 +8005,20 @@ fn quiet_macros<'a>(preamble: &'a str, slashes: &[usize], operators: &[&str]) ->
                 },
             }
         };
-        // `[n]` and `[default]`.
-        for _ in 0..2 {
-            r = r.trim_start();
-            if let Some(o) = r.strip_prefix('[') {
-                let Some((_, a)) = o.split_once(']') else { break };
-                r = a;
+        // `[n]` and `[default]`, or `{spec}` for `ltcmd`.
+        if ltcmd {
+            if let Some(s) = r.trim_start().strip_prefix('{') {
+                if let Some(end) = balanced(s) {
+                    r = &s[end + 1..];
+                }
+            }
+        } else {
+            for _ in 0..2 {
+                r = r.trim_start();
+                if let Some(o) = r.strip_prefix('[') {
+                    let Some((_, a)) = o.split_once(']') else { break };
+                    r = a;
+                }
             }
         }
         // `\newcommand\eps \epsilon`: the text is one control word (`\@yargdef`'s

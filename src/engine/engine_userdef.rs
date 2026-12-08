@@ -3,16 +3,49 @@
 //! The document's own macros stay tokens for the engine's `\def` (GDL R1's exception); the
 //! natives here only build what the kernel's definers build around them.
 
+use std::collections::HashMap;
+
 use super::super::engine_catcode::Cat;
 use super::super::engine_prim::{Macro, Meaning};
 use super::super::engine_run::Machine;
 use super::super::engine_token::Token;
 
+/// Definition mode for `\newcommand`/`\NewDocumentCommand` and environment definers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DefMode {
+    New,
+    Renew,
+    Provide,
+    Declare,
+}
+
+/// Argument slot kind in an `ltcmd` (`\NewDocumentCommand`) specification (at most 9 slots).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ArgSpec {
+    Mandatory,
+    Star,
+    OptNoValue,
+    OptDefault,
+}
+
+/// Fixed-slot descriptor for an `ltcmd` command or environment (`O(1)` lookup by `cs_id`).
+#[derive(Clone, PartialEq)]
+pub(super) struct XparseEntry {
+    inner: Token,
+    len: u8,
+    specs: [ArgSpec; 9],
+    defaults: [Vec<Token>; 9],
+}
+
+/// `O(1)` table mapping `cs_id` -> [`XparseEntry`].
+#[derive(Default, Clone, PartialEq)]
+pub(super) struct XparseTable(HashMap<u32, XparseEntry>);
+
 /// The lists' names a document may redefine (`own_head_name`).
 pub(super) const OWN_NAMES: &[&str] = &["contentsname", "listfigurename", "listtablename", "bibname", "chaptername", "appendixname"];
 
 /// The natives of this file in `DOC` (`DOC_PARTS`).
-pub(super) const NATIVES: &[(&str, super::Native)] = &[("rt@testopt", |m| m.test_opt()), ("newif", |m| m.new_if()), ("AtBeginDocument", |m| m.at_begin_document()), ("AddToHook", |m| m.add_to_hook()), ("rt@outputbg", |m| m.output_background()), ("rt@ifthenelse", |m| m.if_then_else()), ("rt@newboolean", |m| m.new_boolean(false)), ("rt@provideboolean", |m| m.new_boolean(true)), ("rt@setboolean", |m| m.set_boolean()), ("rt@ifthenword", |m| m.not_native("an ifthen test outside \\ifthenelse")), ("rt@etbunseen", |m| m.etb_unseen())];
+pub(super) const NATIVES: &[(&str, super::Native)] = &[("rt@testopt", |m| m.test_opt()), ("rt@xparse", |m| m.xparse_call()), ("newif", |m| m.new_if()), ("AtBeginDocument", |m| m.at_begin_document()), ("AddToHook", |m| m.add_to_hook()), ("rt@outputbg", |m| m.output_background()), ("rt@ifthenelse", |m| m.if_then_else()), ("rt@newboolean", |m| m.new_boolean(false)), ("rt@provideboolean", |m| m.new_boolean(true)), ("rt@setboolean", |m| m.set_boolean()), ("rt@ifthenword", |m| m.not_native("an ifthen test outside \\ifthenelse")), ("rt@etbunseen", |m| m.etb_unseen())];
 
 /// The kernel macros an etoolbox `\preto`/`\appto` may patch where the document never runs
 /// them, and what in the source would run them: `\@verbatim`, which only the `verbatim`
@@ -579,5 +612,324 @@ impl Machine<'_, '_> {
         t.extend(default);
         t.extend([Token::char(Cat::EndGroup, '}'), Token::char(Cat::Other, ']')]);
         self.back_list(&t);
+    }
+
+    /// Parses an `ltcmd` argument specification (`m`, `o`, `O{default}`, `s`, with optional `+`
+    /// long prefix) into a fixed 9-slot [`XparseEntry`] (without `inner`). Returns `None` on
+    /// unsupported specifiers or more than 9 arguments.
+    fn parse_xparse_spec(spec: &[Token]) -> Option<(u8, [ArgSpec; 9], [Vec<Token>; 9], bool)> {
+        let mut specs = [ArgSpec::Mandatory; 9];
+        let mut defaults: [Vec<Token>; 9] = std::array::from_fn(|_| Vec::new());
+        let mut len = 0usize;
+        let mut has_opt_or_star = false;
+        let mut k = 0usize;
+        while k < spec.len() {
+            let t = spec[k];
+            if t.cat() == Some(Cat::Space) || (t.cs_id().is_none() && t.chr().is_ascii_whitespace()) {
+                k += 1;
+                continue;
+            }
+            if t.cs_id().is_some() {
+                return None;
+            }
+            let mut ch = t.chr();
+            if ch == '+' {
+                k += 1;
+                while k < spec.len() && (spec[k].cat() == Some(Cat::Space) || (spec[k].cs_id().is_none() && spec[k].chr().is_ascii_whitespace())) {
+                    k += 1;
+                }
+                if k >= spec.len() || spec[k].cs_id().is_some() {
+                    return None;
+                }
+                ch = spec[k].chr();
+                if !matches!(ch, 'm' | 'o' | 'O') {
+                    return None;
+                }
+            }
+            if len >= 9 {
+                return None;
+            }
+            match ch {
+                'm' => {
+                    specs[len] = ArgSpec::Mandatory;
+                    len += 1;
+                    k += 1;
+                }
+                's' => {
+                    specs[len] = ArgSpec::Star;
+                    has_opt_or_star = true;
+                    len += 1;
+                    k += 1;
+                }
+                'o' => {
+                    specs[len] = ArgSpec::OptNoValue;
+                    has_opt_or_star = true;
+                    len += 1;
+                    k += 1;
+                }
+                'O' => {
+                    k += 1;
+                    while k < spec.len() && (spec[k].cat() == Some(Cat::Space) || (spec[k].cs_id().is_none() && spec[k].chr().is_ascii_whitespace())) {
+                        k += 1;
+                    }
+                    if k >= spec.len() || spec[k].cat() != Some(Cat::BeginGroup) {
+                        return None;
+                    }
+                    k += 1;
+                    let start = k;
+                    let mut depth = 1i32;
+                    while k < spec.len() && depth > 0 {
+                        match spec[k].cat() {
+                            Some(Cat::BeginGroup) => depth += 1,
+                            Some(Cat::EndGroup) => depth -= 1,
+                            _ => {}
+                        }
+                        if depth > 0 {
+                            k += 1;
+                        }
+                    }
+                    if depth != 0 {
+                        return None;
+                    }
+                    defaults[len] = spec[start..k].to_vec();
+                    k += 1;
+                    specs[len] = ArgSpec::OptDefault;
+                    has_opt_or_star = true;
+                    len += 1;
+                }
+                _ => return None,
+            }
+        }
+        Some((len as u8, specs, defaults, has_opt_or_star))
+    }
+
+    /// Checks whether `cs` is already defined for `New`/`Renew`/`Provide`/`Declare`.
+    /// Returns `Ok(true)` if we should define it, `Ok(false)` if `Provide` should skip it,
+    /// or `Err(msg)` if the mode rejects the current state.
+    fn check_def_mode(&self, cs: Token, mode: DefMode, what: &str) -> Result<bool, &'static str> {
+        let defined = !matches!(self.meaning(cs), Meaning::Undefined)
+            && !matches!(self.meaning(cs), Meaning::Doc(i) if i as usize >= super::KERNEL_NATIVES.len())
+            && cs != self.named_cs(named!("rt@reserveda"));
+        match mode {
+            DefMode::New if defined => Err(if what == "cmd" { "\\NewDocumentCommand of a defined name" } else { "\\NewDocumentEnvironment of a defined name" }),
+            DefMode::Renew if !defined => Err(if what == "cmd" { "\\RenewDocumentCommand of an undefined name" } else { "\\RenewDocumentEnvironment of an undefined name" }),
+            DefMode::Provide if defined => Ok(false),
+            _ => Ok(true),
+        }
+    }
+
+    /// `\NewDocumentCommand\cs{spec}{body}` (and `Renew`/`Provide`/`Declare`): `m`-only specs
+    /// compile directly to `\long\def\cs#1..#n{body}`; specs with `o`/`O`/`s` register an `O(1)`
+    /// [`XparseEntry`] and dispatch through `rt@xparse`.
+    pub(super) fn new_document_command(&mut self, mode: DefMode) {
+        let mut name = Vec::new();
+        self.read_arg(&mut name);
+        let Some(&cs) = name.first() else { return };
+        self.mark_own_name(cs);
+        let mut spec = Vec::new();
+        self.read_arg(&mut spec);
+        let mut body = Vec::new();
+        self.read_arg(&mut body);
+        match self.check_def_mode(cs, mode, "cmd") {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(msg) => return self.not_native(msg),
+        }
+        let Some((len, specs, defaults, has_opt_or_star)) = Self::parse_xparse_spec(&spec) else {
+            return self.not_native("an xparse argument specifier the native job does not take");
+        };
+        let Some(id) = cs.cs_id() else { return self.not_native("\\NewDocumentCommand's name") };
+        let (open, close) = (Token::char(Cat::BeginGroup, '{'), Token::char(Cat::EndGroup, '}'));
+        if !has_opt_or_star {
+            let mut list = Vec::with_capacity(body.len() + 5 + 2 * len as usize);
+            list.extend([self.named_cs(named!("long")), self.named_cs(named!("def")), cs]);
+            for k in 1..=len {
+                list.push(Token::char(Cat::Param, '#'));
+                list.push(Token::char(Cat::Other, (b'0' + k) as char));
+            }
+            list.push(open);
+            list.extend(body);
+            list.push(close);
+            return self.back_list(&list);
+        }
+        let inner = Token::cs(self.e.cs.intern(&format!("\\rt@xp@{}", self.e.cs.name(id))));
+        let mut t = Vec::with_capacity(3);
+        t.extend([Token::END_MATCH, self.doc_id(doc!("rt@xparse")), cs]);
+        let text = self.e.toks.store(&t);
+        self.e.eqtb.set_meaning(id, Meaning::Macro(Macro { text, flags: 0 }), false);
+        if let Some(doc) = self.doc.as_mut() {
+            doc.pkg.xparse.0.insert(id, XparseEntry { inner, len, specs, defaults });
+        }
+        let mut list = Vec::with_capacity(body.len() + 5 + 2 * len as usize);
+        list.extend([self.named_cs(named!("long")), self.named_cs(named!("def")), inner]);
+        for k in 1..=len {
+            list.push(Token::char(Cat::Param, '#'));
+            list.push(Token::char(Cat::Other, (b'0' + k) as char));
+        }
+        list.push(open);
+        list.extend(body);
+        list.push(close);
+        self.back_list(&list);
+    }
+
+    /// `\NewDocumentEnvironment{name}{spec}{begin}{end}` (and `Renew`/`Provide`/`Declare`).
+    pub(super) fn new_document_environment(&mut self, mode: DefMode) {
+        let name = self.env_name();
+        let mut spec = Vec::new();
+        self.read_arg(&mut spec);
+        let mut begin = Vec::new();
+        self.read_arg(&mut begin);
+        let mut end = Vec::new();
+        self.read_arg(&mut end);
+        let cs = Token::cs(self.e.cs.intern(&name));
+        match self.check_def_mode(cs, mode, "env") {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(msg) => return self.not_native(msg),
+        }
+        let Some((len, specs, defaults, has_opt_or_star)) = Self::parse_xparse_spec(&spec) else {
+            return self.not_native("an xparse argument specifier the native job does not take");
+        };
+        let Some(id) = cs.cs_id() else { return };
+        let end_cs = Token::cs(self.e.cs.intern(&format!("end{name}")));
+        let (open, close) = (Token::char(Cat::BeginGroup, '{'), Token::char(Cat::EndGroup, '}'));
+        let mut list = Vec::with_capacity(begin.len() + end.len() + 12 + 2 * len as usize);
+        let begin_cs = if !has_opt_or_star {
+            cs
+        } else {
+            let inner = Token::cs(self.e.cs.intern(&format!("\\rt@xp@{name}")));
+            let t = [Token::END_MATCH, self.doc_id(doc!("rt@xparse")), cs];
+            let text = self.e.toks.store(&t);
+            self.e.eqtb.set_meaning(id, Meaning::Macro(Macro { text, flags: 0 }), false);
+            if let Some(doc) = self.doc.as_mut() {
+                doc.pkg.xparse.0.insert(id, XparseEntry { inner, len, specs, defaults });
+            }
+            inner
+        };
+        list.extend([self.named_cs(named!("long")), self.named_cs(named!("def")), begin_cs]);
+        for k in 1..=len {
+            list.push(Token::char(Cat::Param, '#'));
+            list.push(Token::char(Cat::Other, (b'0' + k) as char));
+        }
+        list.push(open);
+        list.extend(begin);
+        list.push(close);
+        list.extend([self.named_cs(named!("long")), self.named_cs(named!("def")), end_cs, open]);
+        list.extend(end);
+        list.push(close);
+        self.back_list(&list);
+    }
+
+    /// `rt@xparse`: `O(1)` fixed-slot reader for `\NewDocumentCommand`/`\NewDocumentEnvironment`
+    /// commands that have `o`, `O{...}`, or `s` arguments.
+    fn xparse_call(&mut self) {
+        let Some(cs) = self.get_token() else { return };
+        let Some(id) = cs.cs_id() else { return };
+        let Some((inner, len, specs, defaults)) = self.doc.as_ref().and_then(|d| {
+            d.pkg.xparse.0.get(&id).map(|e| (e.inner, e.len as usize, e.specs, e.defaults.clone()))
+        }) else {
+            return;
+        };
+        let (open, close) = (Token::char(Cat::BeginGroup, '{'), Token::char(Cat::EndGroup, '}'));
+        let bool_true = Token::cs(self.e.cs.intern("BooleanTrue"));
+        let bool_false = Token::cs(self.e.cs.intern("BooleanFalse"));
+        let novalue = Token::cs(self.e.cs.intern("rt@novalue"));
+        let mut out = Vec::with_capacity(1 + len * 4);
+        out.push(inner);
+        for k in 0..len {
+            out.push(open);
+            match specs[k] {
+                ArgSpec::Mandatory => {
+                    let mut a = Vec::new();
+                    self.read_arg(&mut a);
+                    out.extend(a);
+                }
+                ArgSpec::Star => {
+                    out.push(if self.next_is('*') { bool_true } else { bool_false });
+                }
+                ArgSpec::OptNoValue => {
+                    if self.next_is('[') {
+                        out.extend(self.read_default());
+                    } else {
+                        out.push(novalue);
+                    }
+                }
+                ArgSpec::OptDefault => {
+                    if self.next_is('[') {
+                        out.extend(self.read_default());
+                    } else {
+                        out.extend_from_slice(&defaults[k]);
+                    }
+                }
+            }
+            out.push(close);
+        }
+        self.back_list(&out);
+    }
+
+    /// `\IfBooleanTF{#1}{t}{f}`, `\IfBooleanT{#1}{t}`, `\IfBooleanF{#1}{f}` (`O(1)` sentinel check).
+    pub(super) fn if_boolean(&mut self, want_t: bool, want_f: bool) {
+        let mut arg = Vec::new();
+        self.read_arg(&mut arg);
+        let mut t_branch = Vec::new();
+        if want_t {
+            self.read_arg(&mut t_branch);
+        }
+        let mut f_branch = Vec::new();
+        if want_f {
+            self.read_arg(&mut f_branch);
+        }
+        let bool_true = Token::cs(self.e.cs.intern("BooleanTrue"));
+        let is_true = arg.iter().filter(|t| t.cat() != Some(Cat::Space)).eq(std::iter::once(&bool_true));
+        if is_true && want_t {
+            self.back_list(&t_branch);
+        } else if !is_true && want_f {
+            self.back_list(&f_branch);
+        }
+    }
+
+    /// `\IfNoValueTF{#1}{t}{f}` / `\IfValueTF{#1}{t}{f}` and `T`/`F` variants (`O(1)` sentinel check).
+    pub(super) fn if_novalue(&mut self, invert: bool, want_t: bool, want_f: bool) {
+        let mut arg = Vec::new();
+        self.read_arg(&mut arg);
+        let mut t_branch = Vec::new();
+        if want_t {
+            self.read_arg(&mut t_branch);
+        }
+        let mut f_branch = Vec::new();
+        if want_f {
+            self.read_arg(&mut f_branch);
+        }
+        let novalue = Token::cs(self.e.cs.intern("rt@novalue"));
+        let is_novalue = arg.iter().filter(|t| t.cat() != Some(Cat::Space)).eq(std::iter::once(&novalue));
+        let cond = if invert { !is_novalue } else { is_novalue };
+        if cond && want_t {
+            self.back_list(&t_branch);
+        } else if !cond && want_f {
+            self.back_list(&f_branch);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::engine::engine_doc;
+
+    #[test]
+    fn ltcmd_commands_and_environments_compile_natively() {
+        let tex = r"\documentclass{article}
+\NewDocumentCommand{\pair}{s O{:} o m}{\IfBooleanTF{#1}{B}{N}\IfValueTF{#3}{[#3]}{()}#2#4}
+\RenewDocumentCommand{\pair}{s O{:} o m}{\IfBooleanTF{#1}{S}{P}\IfNoValueTF{#3}{!}{(#3)}#2#4}
+\ProvideDocumentCommand{\pair}{m}{ignored}
+\DeclareDocumentCommand{\simple}{m m}{#1+#2}
+\NewDocumentEnvironment{noteenv}{O{Note}}{\textbf{#1}: }{.}
+\begin{document}
+\pair{x} \pair*[;][y]{z} \simple{a}{b}
+\begin{noteenv}[Tip]hello\end{noteenv}
+\end{document}
+";
+        let out = engine_doc::run(tex, 0, None).expect("ltcmd should compile natively");
+        assert!(out.pdf.starts_with(b"%PDF-"));
+        assert_eq!(out.pages, 1);
     }
 }

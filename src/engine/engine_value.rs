@@ -362,65 +362,75 @@ impl Machine<'_, '_> {
         (if neg { -v } else { v }, order)
     }
 
+    /// §452: reads an optional decimal fraction (up to 17 digits, rounded) into 2^-16 pt.
+    fn scan_decimal_fraction(&mut self, mut point: bool) -> i64 {
+        if !point {
+            if let Some(y) = self.get_x_token(false) {
+                if y.t == other('.') || y.t == other(',') {
+                    point = true;
+                } else {
+                    self.input.back(y.t);
+                }
+            }
+        }
+        if !point {
+            return 0;
+        }
+        let mut digits = [0u8; 17];
+        let mut ndigits = 0usize;
+        while let Some(z) = self.get_x_token(false) {
+            let c = z.t.chr();
+            if z.t.cs_id().is_none() && z.t.cat() == Some(Cat::Other) && c.is_ascii_digit() {
+                if ndigits < 17 {
+                    digits[ndigits] = c as u8;
+                    ndigits += 1;
+                }
+            } else {
+                if !blank(z) {
+                    self.input.back(z.t);
+                }
+                break;
+            }
+        }
+        round_decimals(&digits[..ndigits]) as i64
+    }
+
     /// The dimension starting at `x`, after its signs.
     fn scan_dimen_after(&mut self, x: X, inf: bool, mu: bool) -> (i32, u8) {
         // §449: an internal quantity; a dimension (or mu glue, with `mu`) is the answer, an
         // integer a factor.
-        let (int_part, f) = match self.internal(x) {
-            Some(Value::Int(v)) => (v as i64, 0i64),
-            Some(Value::Toks(_)) => {
-                self.error("Missing number, treated as zero (at a token list)");
-                return (0, 0);
-            }
-            Some(v) => {
-                if mu != matches!(v, Value::Mu(_)) {
-                    self.error("Incompatible glue units");
+        let is_digit = x.t.cs_id().is_none() && x.t.cat() == Some(Cat::Other) && x.t.chr().is_ascii_digit();
+        let (int_part, f) = if is_digit {
+            let (v, r) = self.scan_int_after(x);
+            let f = if r == 10 { self.scan_decimal_fraction(false) } else { 0 };
+            (v as i64, f)
+        } else {
+            match self.internal(x) {
+                Some(Value::Int(v)) => (v as i64, 0i64),
+                Some(Value::Toks(_)) => {
+                    self.error("Missing number, treated as zero (at a token list)");
+                    return (0, 0);
                 }
-                return (attach_sign_check(self, v.int() as i64), 0);
-            }
-            None => {
-                let is_point = x.t == other('.') || x.t == other(',');
-                let (int_part, radix) = if is_point {
-                    (0, 10)
-                } else {
-                    self.input.back(x.t);
-                    let (n, x2) = self.scan_signs();
-                    let Some(x2) = x2 else { return (0, 0) };
-                    let (v, r) = self.scan_int_after(x2);
-                    (if n { -v } else { v }, r)
-                };
-                let mut f = 0i64;
-                if radix == 10 {
-                    // §452: a decimal fraction, up to 17 digits, rounded.
-                    let mut point = is_point;
-                    if !point {
-                        if let Some(y) = self.get_x_token(false) {
-                            if y.t == other('.') || y.t == other(',') {
-                                point = true;
-                            } else {
-                                self.input.back(y.t);
-                            }
-                        }
+                Some(v) => {
+                    if mu != matches!(v, Value::Mu(_)) {
+                        self.error("Incompatible glue units");
                     }
-                    if point {
-                        let mut digits: Vec<u8> = Vec::new();
-                        while let Some(y) = self.get_x_token(false) {
-                            let c = y.t.chr();
-                            if y.t.cs_id().is_none() && y.t.cat() == Some(Cat::Other) && c.is_ascii_digit() {
-                                if digits.len() < 17 {
-                                    digits.push(c as u8);
-                                }
-                            } else {
-                                if !blank(y) {
-                                    self.input.back(y.t);
-                                }
-                                break;
-                            }
-                        }
-                        f = round_decimals(&digits) as i64;
-                    }
+                    return (attach_sign_check(self, v.int() as i64), 0);
                 }
-                (int_part as i64, f)
+                None => {
+                    let is_point = x.t == other('.') || x.t == other(',');
+                    let (int_part, radix) = if is_point {
+                        (0, 10)
+                    } else {
+                        self.input.back(x.t);
+                        let (n, x2) = self.scan_signs();
+                        let Some(x2) = x2 else { return (0, 0) };
+                        let (v, r) = self.scan_int_after(x2);
+                        (if n { -v } else { v }, r)
+                    };
+                    let f = if radix == 10 { self.scan_decimal_fraction(is_point) } else { 0 };
+                    (int_part as i64, f)
+                }
             }
         };
         let (v, order) = self.dimen_units(int_part, f, inf, mu);
@@ -450,16 +460,19 @@ impl Machine<'_, '_> {
             return (sign(int_part * UNITY + f).clamp(-(MAX_DIMEN as i64), MAX_DIMEN as i64), order);
         }
         // §455: an internal quantity as the unit (mu glue in math units), or `em`, `ex`, or
-        // §456 `mu`.
-        if let Some(y) = self.next_non_blank() {
-            match self.internal(y) {
-                Some(u) => {
-                    if mu && !matches!(u, Value::Mu(_) | Value::Int(_)) {
-                        self.error("Incompatible glue units");
+        // §456 `mu`. When `peek_char` sees a non-blank character token in a token list, it is
+        // not an internal quantity.
+        if self.input.peek_char(&self.e.toks).is_none() {
+            if let Some(y) = self.next_non_blank() {
+                match self.internal(y) {
+                    Some(u) => {
+                        if mu && !matches!(u, Value::Mu(_) | Value::Int(_)) {
+                            self.error("Incompatible glue units");
+                        }
+                        return (sign(times_unit(int_part, f as i32, u.int() as i64)), 0);
                     }
-                    return (sign(times_unit(int_part, f as i32, u.int() as i64)), 0);
+                    None => self.input.back(y.t),
                 }
-                None => self.input.back(y.t),
             }
         }
         if mu {

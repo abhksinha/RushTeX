@@ -235,6 +235,9 @@ pub const PACKAGE_NATIVES: &[(&str, &str, &str)] = &[
     ("color", "color", "rt@color"), ("color", "textcolor", "rt@textcolor"), ("color", "definecolor", "rt@definecolor"),
     ("xcolor", "color", "rt@color"), ("xcolor", "textcolor", "rt@textcolor"), ("xcolor", "definecolor", "rt@definecolor"), ("xcolor", "providecolor", "rt@providecolor"),
     ("flushend", "flushend", "rt@flushend"), ("flushend", "raggedend", "rt@raggedend"),
+    ("ulem", "uline", "rt@uline"), ("ulem", "uuline", "rt@uuline"), ("ulem", "uwave", "rt@uwave"), ("ulem", "sout", "rt@sout"), ("ulem", "xout", "rt@xout"), ("ulem", "normalem", "rt@normalem"), ("ulem", "ULforem", "rt@ulforem"),
+    ("soul", "hl", "rt@hl"), ("soul", "ul", "rt@uline"), ("soul", "st", "rt@sout"), ("soul", "so", "rt@so"), ("soul", "caps", "rt@caps"), ("soul", "sethlcolor", "rt@sethlcolor"), ("soul", "setulcolor", "rt@setulcolor"), ("soul", "setul", "rt@setul"),
+    ("lineno", "linenumbers", "rt@linenumbers"), ("lineno", "nolinenumbers", "rt@nolinenumbers"), ("lineno", "modulolinenumbers", "rt@modulolinenumbers"), ("lineno", "runninglinenumbers", "rt@linenumbers"), ("lineno", "pagewiselinenumbers", "rt@linenumbers"), ("lineno", "switchlinenumbers", "rt@noop"),
     ("tikz", "tikz", "rt@tikz"),
     ("url", "url", "rt@url"), ("url", "path", "rt@path"), ("url", "urlstyle", "rt@urlstyle"),
     ("hyperref", "href", "rt@href"), ("hyperref", "nolinkurl", "rt@nolinkurl"), ("hyperref", "hypersetup", "rt@hypersetup"), ("caption", "captionsetup", "rt@captionsetup"), ("caption", "captionof", "rt@captionof"), ("capt-of", "captionof", "rt@captionof"), ("subcaption", "subref", "rt@subref"), ("subfig", "subfloat", "rt@subfloat"), ("subfig", "subref", "rt@subref"),
@@ -638,6 +641,9 @@ const DRIVER_PACKAGES: &[&str] = &[
     "algorithm",
     "algorithmicx",
     "algpseudocode",
+    "ulem",
+    "soul",
+    "lineno",
 ];
 
 /// footmisc.sty (2026) options the native job takes, in a document with no footnote and no
@@ -1101,6 +1107,24 @@ const KERNEL_NATIVES: &[(&str, Native)] = &[
     ("rt@flushend", |m| if let Some(d) = m.doc.as_mut() { d.pkg.flushend = true; }),
     ("rt@raggedend", |m| if let Some(d) = m.doc.as_mut() { d.pkg.flushend = false; }),
     ("rt@flushend_end", |m| m.flushend_balance()),
+    ("rt@uline", |m| m.span_deco(0)),
+    ("rt@uuline", |m| m.span_deco(1)),
+    ("rt@uwave", |m| m.span_deco(2)),
+    ("rt@sout", |m| m.span_deco(3)),
+    ("rt@xout", |m| m.span_deco(4)),
+    ("rt@hl", |m| m.span_deco(5)),
+    ("rt@so", |m| m.span_deco(6)),
+    ("rt@caps", |m| m.span_deco(7)),
+    ("rt@spandeco", |m| m.span_deco_end()),
+    ("rt@normalem", |_| {}),
+    ("rt@ulforem", |_| {}),
+    ("rt@sethlcolor", |m| m.set_deco_color(true)),
+    ("rt@setulcolor", |m| m.set_deco_color(false)),
+    ("rt@setul", |m| m.set_ul_dims()),
+    ("rt@linenumbers", |m| if let Some(d) = m.doc.as_mut() { d.pkg.lineno_on = true; }),
+    ("rt@nolinenumbers", |m| if let Some(d) = m.doc.as_mut() { d.pkg.lineno_on = false; }),
+    ("rt@modulolinenumbers", |m| m.modulo_line_numbers()),
+    ("rt@noop", |_| {}),
     ("input", |m| m.input_file()),
     ("addvspace", |m| m.add_vspace_cmd()),
     ("thepage", |m| m.the_page_cmd()),
@@ -2812,6 +2836,15 @@ struct Packages {
     xparse: userdef::XparseTable,
     /// `flushend` active (`\usepackage{flushend}`, disabled by `\raggedend`).
     flushend: bool,
+    /// `soul` / `ulem` decoration settings.
+    hl_color: Option<String>,
+    ul_color: Option<String>,
+    ul_depth: Option<i32>,
+    ul_thick: Option<i32>,
+    deco_kind: Vec<u8>,
+    /// `lineno` state.
+    lineno_on: bool,
+    lineno_modulo: i32,
     /// `\renewcommand\ps@plain{...}` in preamble.
     own_ps_plain: bool,
     /// The document's `\AddToHook{shipout/background}` code, in order (`userdef::add_to_hook`),
@@ -5310,6 +5343,9 @@ fn scan_from<'a>(src: &'a str, block: &mut dyn FnMut(&'a str, &'a str) -> bool, 
                                 detail.set(p);
                                 stop("package options", &mut blocked)?;
                             }
+                        } else if p == "ulem" && opts.split(',').map(str::trim).all(|o| matches!(o, "" | "normalem" | "ULforem")) {
+                        } else if p == "soul" && opts.split(',').map(str::trim).all(|o| matches!(o, "" | "utf8")) {
+                        } else if p == "lineno" && opts.split(',').map(str::trim).all(|o| matches!(o, "" | "mathlines" | "modulo" | "pagewise" | "switch" | "columnwise" | "running")) {
                         } else if !same_options(p, opts) {
                             // A package without a table is its own blocker; its options are
                             // named only for a package the native job loads.
@@ -19871,6 +19907,15 @@ impl Machine<'_, '_> {
                 self.cancel_set_options(v);
                 continue;
             }
+            if matches!(name, "ulem" | "soul" | "lineno") {
+                self.load_package(name);
+                if name == "lineno" && opts.split(',').any(|o| o.trim() == "modulo") {
+                    if let Some(d) = self.doc.as_mut() {
+                        d.pkg.lineno_modulo = 5;
+                    }
+                }
+                continue;
+            }
             if name == "microtype" {
                 if !microtype_options_ok(&opts) {
                     return self.not_native("package options");
@@ -20028,6 +20073,117 @@ impl Machine<'_, '_> {
     pub(super) fn push_default_color(&mut self) {
         let c = self.default_color();
         self.color_stack(Some(&c));
+    }
+
+    /// `ulem` / `soul` inline text decoration (`\uline`, `\uuline`, `\uwave`, `\sout`, `\xout`, `\hl`, `\so`, `\caps`).
+    fn span_deco(&mut self, kind: u8) {
+        let mut arg = Vec::new();
+        self.read_arg(&mut arg);
+        if let Some(d) = self.doc.as_mut() {
+            d.pkg.deco_kind.push(kind);
+        }
+        let mut toks = vec![self.doc_id(LEAVE)];
+        toks.extend(self.tex_tokens("\\begingroup\\setbox0\\hbox{"));
+        toks.extend(arg);
+        toks.push(Token::char(Cat::EndGroup, '}'));
+        toks.push(self.doc_id(doc!("rt@spandeco")));
+        toks.extend(self.tex_tokens("\\endgroup"));
+        self.back_list(&toks);
+    }
+
+    fn span_deco_end(&mut self) {
+        let kind = self.doc.as_mut().and_then(|d| d.pkg.deco_kind.pop()).unwrap_or(0);
+        let Some(b_idx) = self.e.eqtb.box_reg(0) else { return };
+        self.e.eqtb.replace_box(0, None);
+        let b = self.e.nodes.boxes[b_idx as usize];
+        let (wd, ht, dp) = (b.width, b.height, b.depth);
+        let b_node = Node::new(Kind::Box, b_idx as i32);
+        let (hl_c, ul_c, ul_dp, ul_th) = self.doc.as_ref().map_or((None, None, None, None), |d| {
+            (d.pkg.hl_color.clone(), d.pkg.ul_color.clone(), d.pkg.ul_depth, d.pkg.ul_thick)
+        });
+        let push_rule = |m: &mut Self, h: i32, d: i32| {
+            let r = m.e.nodes.add_rule([wd, h, d]);
+            m.cur.push(Node::new(Kind::Rule, r as i32));
+        };
+        let push_kern = |m: &mut Self, w: i32| {
+            m.cur.push(Node { sub: 1, ..Node::new(Kind::Kern, w) });
+        };
+        match kind {
+            5 => {
+                let c = hl_c.unwrap_or_else(|| "1 1 0 rg 1 1 0 RG".to_string());
+                self.color_stack(Some(&c));
+                push_rule(self, ht + 65536, dp + 65536);
+                self.color_stack(None);
+                push_kern(self, -wd);
+                self.cur.push(b_node);
+            }
+            0 | 2 => {
+                let d = ul_dp.unwrap_or(91750);
+                let th = ul_th.unwrap_or(26214);
+                self.cur.push(b_node);
+                push_kern(self, -wd);
+                if let Some(ref c) = ul_c {
+                    self.color_stack(Some(c));
+                }
+                push_rule(self, -d + th, d);
+                if ul_c.is_some() {
+                    self.color_stack(None);
+                }
+            }
+            1 => {
+                let th = ul_th.unwrap_or(26214);
+                self.cur.push(b_node);
+                push_kern(self, -wd);
+                push_rule(self, -91750 + th, 91750);
+                push_kern(self, -wd);
+                push_rule(self, -157286 + th, 157286);
+            }
+            3 | 4 => {
+                let mid = 163840;
+                self.cur.push(b_node);
+                push_kern(self, -wd);
+                push_rule(self, mid + 13107, -mid + 13107);
+            }
+            _ => self.cur.push(b_node),
+        }
+    }
+
+    fn set_deco_color(&mut self, hl: bool) {
+        let mut arg = Vec::new();
+        self.read_arg(&mut arg);
+        let spec: String = arg.iter().map(|t| t.chr()).collect();
+        let lit = self.color_literal(None, spec.trim(), false);
+        if let (Some(l), Some(d)) = (lit, self.doc.as_mut()) {
+            if hl { d.pkg.hl_color = Some(l); } else { d.pkg.ul_color = Some(l); }
+        }
+    }
+
+    fn set_ul_dims(&mut self) {
+        let mut a1 = Vec::new();
+        let mut a2 = Vec::new();
+        self.read_arg(&mut a1);
+        self.read_arg(&mut a2);
+        let s1: String = a1.iter().map(|t| t.chr()).collect();
+        let s2: String = a2.iter().map(|t| t.chr()).collect();
+        let d = self.length_of(s1.trim());
+        let t = self.length_of(s2.trim());
+        if let Some(doc) = self.doc.as_mut() {
+            if d.is_some() { doc.pkg.ul_depth = d; }
+            if t.is_some() { doc.pkg.ul_thick = t; }
+        }
+    }
+
+    fn modulo_line_numbers(&mut self) {
+        let n = if self.next_is('[') {
+            let b = self.bracket_arg();
+            let s: String = b.iter().map(|t| t.chr()).collect();
+            s.trim().parse::<i32>().unwrap_or(5)
+        } else {
+            5
+        };
+        if let Some(d) = self.doc.as_mut() {
+            d.pkg.lineno_modulo = n.max(1);
+        }
     }
 
     /// The literal of a colour: `name` (a `\definecolor` one or predefined), or with a model,
@@ -21832,8 +21988,17 @@ fn calc_expression(value: &str) -> bool {
 /// Package `name` and the packages it loads, into `loaded` (each once, after its own loads);
 /// `false` if one of them has no native table.
 fn require(name: &str, loaded: &mut Vec<&'static str>) -> bool {
-    if matches!(name, "flushend" | "standalone") {
-        loaded.push(if name == "flushend" { "flushend" } else { "standalone" });
+    if matches!(name, "flushend" | "standalone" | "ulem" | "soul" | "lineno") {
+        let stat = match name {
+            "flushend" => "flushend",
+            "standalone" => "standalone",
+            "ulem" => "ulem",
+            "soul" => "soul",
+            _ => "lineno",
+        };
+        if !loaded.contains(&stat) {
+            loaded.push(stat);
+        }
         return true;
     }
     if NO_EFFECT_PACKAGES.contains(&name) {

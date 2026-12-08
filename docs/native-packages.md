@@ -95,6 +95,9 @@ As of 2026-11-19: 14 classes, 119 packages.
 | `parskip` | no options; with `\tableofcontents`, `\listoffigures`, `\listoftables` (its `\@starttoc` patch) | with amsthm |
 | `multicol` | `multicols`, `multicols*`, balancing, page breaks, `\columnbreak` | |
 | `flushend` | `\flushend`, `\raggedend`, last-page two-column balancing via `\vsplit` | `\atColsBreak`, `\atColsEnd`, `\showcolsendrule` |
+| `ulem` | `\uline`, `\uuline`, `\uwave`, `\sout`, `\xout`, `\normalem`, `\ULforem`; option `normalem` | line-breaking across underlines |
+| `soul` | `\hl`, `\ul`, `\st`, `\so`, `\caps`, `\sethlcolor`, `\setulcolor`, `\setul` | line-breaking across highlights |
+| `lineno` | `\linenumbers`, `\nolinenumbers`, `\modulolinenumbers`; options `mathlines`, `modulo`, `pagewise`, `switch` | `\linelabel`, margin number rendering |
 | `standalone` | `\usepackage{standalone}`, strips `standalone` preamble/document wrappers on runtime `\input` | standalone as top-level class |
 | `enumitem` | keys on `enumerate`/`itemize`, `\setlist` in the preamble (lengths, `nosep`, `leftmargin=*`, `label`); option `shortlabels` | `\newlist`, `align`, `font`, `widest`, `resume`, other options |
 | `indentfirst` | indents the first paragraph after a heading | |

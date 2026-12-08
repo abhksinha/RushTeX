@@ -2618,6 +2618,7 @@ fn tip_extends(p: &PathCmd) -> (i32, i32, i32) {
         // Line end `-.5` of the line width.
         Tip::Cm => (2 * half, half, -Cm::new(w).a - half),
         Tip::Bar => (0, half, -half),
+        Tip::MetaBar => (0, half + (w >> 2), -half),
         Tip::To => (to_extend(w), to_extend(w), to_back(w)),
     }
 }
@@ -2635,6 +2636,8 @@ enum Tip {
     Latex,
     Cm,
     Bar,
+    /// `|` under `arrows.meta` (`Tee Barb[length=+0pt]`).
+    MetaBar,
 }
 
 /// arrows.meta's `Computer Modern Rightarrow` at line width `w` with its defaults
@@ -4600,14 +4603,11 @@ impl Machine<'_, '_> {
                 if let Item::Path(p) = i {
                     if p.tip == Tip::To {
                         p.tip = Tip::Cm;
+                    } else if p.tip == Tip::Bar {
+                        p.tip = Tip::MetaBar;
                     }
                 }
             }
-        }
-        // Under arrows.meta `|` is `Bar`, `Tee Barb[length=+0pt]` (pgflibraryarrows.meta.code.tex:1599,
-        // tikzlibraryarrows.meta.code.tex:1074), not the old bar this code draws: declined.
-        if meta && pic.items.iter().any(|i| matches!(i, Item::Path(p) if p.arrows != [false; 2] && p.tip == Tip::Bar)) {
-            return self.not_native("a tikz | tip under arrows.meta (Tee Barb)");
         }
         // `right=of a` without the positioning library is tikz's own key, the value a shift.
         if pic.items.iter().any(|i| matches!(i, Item::Node(n) if n.placed_of())) && !self.doc.as_ref().is_some_and(|d| d.pkg.tikz_positioning) {
@@ -4980,6 +4980,11 @@ impl Machine<'_, '_> {
                             let half = times_frac(b"5", line_width(p));
                             vec![(-half, -h), (half, -h), (half, h), (-half, h)]
                         }
+                        Tip::MetaBar => {
+                            let h = (3 << 15) + 2 * line_width(p);
+                            let half = times_frac(b"5", line_width(p));
+                            vec![(-half, -h), (half, -h), (half, h), (-half, h)]
+                        }
                         _ => Vec::new(),
                     };
                     if !pic.overlay {
@@ -5266,6 +5271,7 @@ impl Machine<'_, '_> {
                     Tip::Latex => width + (1 << 28),
                     Tip::Cm => width + (1 << 29),
                     Tip::Bar => width + (1 << 26),
+                    Tip::MetaBar => width + (3 << 28),
                 };
                 let reg = |k: i32| Reg::register(Region::Int, ARROW_WIDTHS + k as u32);
                 let count = self.e.eqtb.word(reg(0));
@@ -5285,7 +5291,7 @@ impl Machine<'_, '_> {
                             self.unskip();
                             self.unskip();
                         }
-                        Tip::Stealth | Tip::Latex | Tip::Cm | Tip::Bar => {}
+                        Tip::Stealth | Tip::Latex | Tip::Cm | Tip::Bar | Tip::MetaBar => {}
                     }
                     let mut spaces = match p.tip {
                         Tip::To => 4,
@@ -5294,6 +5300,7 @@ impl Machine<'_, '_> {
                         Tip::Latex => 12,
                         Tip::Cm => 7,
                         Tip::Bar => 2,
+                        Tip::MetaBar => 12,
                     };
                     self.space_glue(&mut spaces);
                 }
@@ -5329,6 +5336,10 @@ impl Machine<'_, '_> {
                 Tip::Bar => {
                     let h = 2 * 65536 + 2 * width;
                     format!("0.0 {} m 0.0 {} l S ", what::pgf_bp(-h), what::pgf_bp(h))
+                }
+                Tip::MetaBar => {
+                    let h = (3 << 15) + 2 * width;
+                    format!("q [ ] 0.0 d 0 J 0 j 0.0 {} m 0.0 {} l S Q ", what::pgf_bp(h), what::pgf_bp(-h))
                 }
             };
             let tip_fill = if path_tips.is_empty() {

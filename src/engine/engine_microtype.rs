@@ -696,6 +696,9 @@ impl Machine<'_, '_> {
         // On first use of this underlying font f, load its base codes from microtype.txt:
         if self.e.fonts.micro.codes.get(self.e.fonts.micro.owner(f) as usize).and_then(|c| c.as_ref()).is_none() {
             let Some(&line) = microtype_table().fonts.get(&(&*font.name, font.size)) else {
+                if std::env::var_os("RT_NATIVE_WHY").is_some() {
+                    eprintln!("microtype missing: {} {}", font.name, font.size);
+                }
                 return self.not_native("microtype: a font without its codes");
             };
             let mut w = line.split(' ');

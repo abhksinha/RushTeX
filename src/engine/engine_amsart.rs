@@ -662,7 +662,7 @@ pub(super) const HOOKS: super::ClassHooks = super::ClassHooks {
 pub(super) const AMS_ONLY: &[&str] = &["curraddr", "email", "urladdr", "keywords", "subjclass"];
 /// The packages a native amsart document may load: math and graphics, which leave the
 /// class's page, title, heading, footnote and citation code alone.
-pub(super) const AMS_PACKAGES: &[&str] = &["amsmath", "amssymb", "amsfonts", "amsthm", "graphicx", "mathtools", "bm", "url"];
+pub(super) const AMS_PACKAGES: &[&str] = &["amsmath", "amssymb", "amsfonts", "amsthm", "graphicx", "mathtools", "bm", "url", "xcolor", "color", "mathrsfs", "enumerate", "stmaryrd", "array", "comment", "fontenc", "tikz"];
 /// What amsart.cls defines otherwise than article.cls and the native job does not take yet,
 /// or what it does not define: under amsart these stop. Its lists (`\makelabel` with
 /// `\upshape`, labels `(1)`), footnotes (`\@makefnmark` raised .9ex, `\footnoterule`

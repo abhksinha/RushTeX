@@ -5238,6 +5238,9 @@ fn scan_from<'a>(src: &'a str, block: &mut dyn FnMut(&'a str, &'a str) -> bool, 
                             if opts.contains('\\') || opts.contains('%') {
                                 stop("a hyperref option", &mut blocked)?;
                             }
+                            if !req!("url") {
+                                stop("url", &mut blocked)?;
+                            }
                         } else if p == "cleveref" {
                             // `cleveref_load`: the names' options.
                             if !cleveref::options_ok(opts) {
@@ -5741,7 +5744,7 @@ fn scan_from<'a>(src: &'a str, block: &mut dyn FnMut(&'a str, &'a str) -> bool, 
                             continue;
                         }
                     }
-                } else if !known(name) && !(memoir && MEMOIR_OWN.contains(&name)) && !(a0 && a0poster::A0POSTER_OWN.contains(&name)) && !(sp && screenplay::SCREENPLAY_OWN.contains(&name)) {
+                } else if !known(name) && !(memoir && MEMOIR_OWN.contains(&name)) && !(a0 && a0poster::A0POSTER_OWN.contains(&name)) && !(sp && screenplay::SCREENPLAY_OWN.contains(&name)) && !matches!(name, "widowpenalty" | "clubpenalty" | "displaywidowpenalty" | "linepenalty" | "brokenpenalty") {
                     stop(name, &mut blocked)?;
                 } else if matches!(name, "setlength" | "addtolength") {
                     // The length (a name the native job checks when it runs) and its value,

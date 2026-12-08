@@ -26,21 +26,51 @@ use super::super::engine_token::Token;
 /// authblk's own names a document may change; the native job keeps their package values.
 pub(super) const NAMES: [&str; 8] = ["Authsep", "Authands", "Authand", "Authfont", "Affilfont", "affilsep", "authorcr", "AB@affilsep"];
 
-/// The authors and affiliations so far, each its mark and text, and `\affilsep`.
-#[derive(PartialEq, Clone, Default)]
+#[derive(PartialEq, Clone)]
 pub(super) struct Authblk {
     authors: Vec<(Vec<Token>, Vec<Token>)>,
     affils: Vec<(Vec<Token>, Vec<Token>)>,
+    blocks: Vec<(Vec<Vec<Token>>, Vec<Token>)>,
+    cur_authors: Vec<Vec<Token>>,
     affilsep: i32,
+    c_affil: usize,
+    max_affil: usize,
+    newaffil: bool,
+    thenote: Vec<Token>,
 }
 
-/// After `\author` or `\affil`: whether the call is `[mark]{text}` of plain text the native
-/// job takes (letters, digits, spaces, punctuation; the text is scanned on as text).
+impl Default for Authblk {
+    fn default() -> Self {
+        Self {
+            authors: Vec::new(),
+            affils: Vec::new(),
+            blocks: Vec::new(),
+            cur_authors: Vec::new(),
+            affilsep: 0,
+            c_affil: 0,
+            max_affil: 2,
+            newaffil: true,
+            thenote: Vec::new(),
+        }
+    }
+}
+
+/// After `\author` or `\affil`: whether the call is `[mark]{text}` or `{text}` of plain text
+/// the native job takes (letters, digits, spaces, punctuation; the text is scanned on as text).
 pub(super) fn call_ok(after: &str) -> bool {
     let plain = |s: &str, extra: &str| !s.trim().is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c) || c as u32 >= 0x80);
-    let Some((mark, rest)) = after.trim_start().strip_prefix('[').and_then(|r| r.split_once(']')) else { return false };
-    let Some((text, _)) = rest.trim_start().strip_prefix('{').and_then(|r| r.split_once('}')) else { return false };
-    plain(mark, "*,") && plain(text, " \t\r\n.,;:-'()/")
+    let after = after.trim_start();
+    let rest = if let Some(r) = after.strip_prefix('[') {
+        let Some((mark, rest)) = r.split_once(']') else { return false };
+        if !plain(mark, "*,") {
+            return false;
+        }
+        rest.trim_start()
+    } else {
+        after
+    };
+    let Some((text, _)) = rest.strip_prefix('{').and_then(|r| r.split_once('}')) else { return false };
+    plain(text, " \t\r\n.,;:-'()/")
 }
 
 impl Machine<'_, '_> {
@@ -54,17 +84,44 @@ impl Machine<'_, '_> {
 
     /// authblk's `\author[mark]{name}` (`affil` false) or `\affil[mark]{text}`.
     pub(super) fn authblk_entry(&mut self, affil: bool) {
-        if !self.next_is('[') {
-            return self.not_native("authblk: an author or affiliation without a mark");
-        }
-        let mark = self.bracket_arg();
+        let has_mark = self.next_is('[');
+        let mark = if has_mark { self.bracket_arg() } else { Vec::new() };
         let mut text = Vec::new();
         self.read_arg(&mut text);
-        if mark.is_empty() || mark.iter().chain(&text).any(|t| t.cs_id().is_some()) {
+        if (has_mark && mark.is_empty()) || mark.iter().chain(&text).any(|t| t.cs_id().is_some()) {
             return self.not_native("authblk: a command in an author or affiliation");
         }
+        let note_toks = if !affil {
+            let newaffil = self.doc.as_ref().and_then(|d| d.authblk.as_deref()).is_some_and(|a| a.newaffil);
+            if newaffil {
+                let next_c = self.doc.as_ref().and_then(|d| d.authblk.as_deref()).map_or(1, |a| a.c_affil + 1);
+                Some(self.tex_tokens(&next_c.to_string()))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let Some(a) = self.doc.as_mut().and_then(|d| d.authblk.as_deref_mut()) else { return };
-        if affil { a.affils.push((mark, text)) } else { a.authors.push((mark, text)) }
+        if !affil {
+            if let Some(nt) = note_toks {
+                a.c_affil += 1;
+                a.thenote = nt;
+            }
+            a.newaffil = false;
+            a.cur_authors.push(text.clone());
+        } else {
+            a.newaffil = true;
+            let auths = std::mem::take(&mut a.cur_authors);
+            a.blocks.push((auths, text.clone()));
+        }
+        let eff_mark = if has_mark {
+            a.max_affil = 0;
+            mark
+        } else {
+            a.thenote.clone()
+        };
+        if affil { a.affils.push((eff_mark, text)) } else { a.authors.push((eff_mark, text)) }
         if let Some(doc) = self.doc.as_mut() {
             doc.authored = true;
         }
@@ -81,6 +138,44 @@ impl Machine<'_, '_> {
             return Some(Vec::new());
         }
         let mut t = self.tex_tokens("\\begingroup\\begin{center}");
+        if a.c_affil <= a.max_affil {
+            for (b_idx, (auths, aff)) in a.blocks.iter().enumerate() {
+                if b_idx > 0 && !auths.is_empty() {
+                    t.extend(self.tex_tokens("\\\\"));
+                }
+                let n = auths.len();
+                for (k, name) in auths.iter().enumerate() {
+                    let sep = match k {
+                        0 => "",
+                        _ if k + 1 < n => ", ",
+                        _ if n == 2 => " and ",
+                        _ => ", and ",
+                    };
+                    t.extend(self.tex_tokens(&format!("{sep}\\normalfont ")));
+                    t.extend(name);
+                }
+                t.extend(self.tex_tokens(&format!("\\\\[{}sp]\\normalfont ", a.affilsep)));
+                t.extend(aff);
+            }
+            if !a.cur_authors.is_empty() {
+                if !a.blocks.is_empty() {
+                    t.extend(self.tex_tokens("\\\\"));
+                }
+                let n = a.cur_authors.len();
+                for (k, name) in a.cur_authors.iter().enumerate() {
+                    let sep = match k {
+                        0 => "",
+                        _ if k + 1 < n => ", ",
+                        _ if n == 2 => " and ",
+                        _ => ", and ",
+                    };
+                    t.extend(self.tex_tokens(&format!("{sep}\\normalfont ")));
+                    t.extend(name);
+                }
+            }
+            t.extend(self.tex_tokens("\\end{center}\\endgroup"));
+            return Some(t);
+        }
         let n = a.authors.len();
         for (k, (mark, name)) in a.authors.iter().enumerate() {
             let sep = match k {

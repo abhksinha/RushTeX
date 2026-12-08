@@ -2221,7 +2221,8 @@ puts at the page origin, empty until a picture needs page-level objects. User ru
 added via \verb|\AddToHook{shipout/background}[label]{...}| join that same overlay box,
 and two-column layouts (\texttt{twocolumn} across \texttt{article}, \texttt{report}, and
 \texttt{book}, bare \verb|\twocolumn|, and \texttt{flushend} last-page column balancing)
-reuse the native column state machine directly.
+reuse the native column state machine directly. TikZ nodes also support standalone
+\texttt{xshift}/\texttt{yshift} and upright-corrected \texttt{sloped} path labels.
 
 The frame around this page and the bands at its foot and corner are pictures of the kind
 certificates, menus and title pages draw: \texttt{remember picture,overlay}, with

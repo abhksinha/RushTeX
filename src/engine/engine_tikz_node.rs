@@ -617,8 +617,8 @@ fn node_options(list: &str, n: &mut NodeCmd, ctx: &Ctx) -> Option<()> {
                     n.of = Some((node_name(v)?, OLD_OF.iter().find(|(o, _)| *o == k)?.1));
                 }
                 "name" => n.name = Some(node_name(v)?),
-                // Node transforms differ from path-label nudges; decline until exact.
-                "xshift" | "yshift" => return None,
+                "xshift" => n.nudge.0 += length(v)?,
+                "yshift" => n.nudge.1 += length(v)?,
                 k if PLACES.iter().any(|(p, ..)| *p == k) && n.place.is_none() => {
                     let (_, a, f) = PLACES.iter().find(|(p, ..)| *p == k)?;
                     n.anchor = *a;
@@ -638,7 +638,7 @@ fn node_options(list: &str, n: &mut NodeCmd, ctx: &Ctx) -> Option<()> {
                 "fill" => n.fill = true,
                 "rounded corners" => n.round = 4 << 16,
                 // PGF uses an exact normalized-vector transform with upright correction.
-                "sloped" => return None,
+                "sloped" => n.sloped = true,
                 // tikz.code.tex:1142: `\tikz@text@action` only, run in a text width's minipage.
                 "text centered" => n.align = Align::Center,
                 "circle" => n.circle = true,
@@ -705,6 +705,11 @@ pub(super) fn parse(c: &mut Cursor, ctx: &mut Ctx, overlay: bool) -> Option<Node
     }
     if let Some((f, v)) = n.place.clone() {
         place(&mut n, f, &v, ctx, at)?;
+    }
+    if n.nudge != (0, 0) {
+        if let Pt::At(x, y) = n.at {
+            n.at = Pt::At(x + n.nudge.0, y + n.nudge.1);
+        }
     }
     if n.name.is_some() {
         // A named node's shape: no rotation, no page point (`\pgf@sh@nt@` would turn it, the
@@ -776,7 +781,7 @@ pub(super) fn parse_on_path(c: &mut Cursor, ctx: &Ctx, overlay: bool) -> Option<
         let d = length(v.trim())?;
         n.nudge = (f[0] * d, f[1] * d);
     }
-    (n.name.is_none() && n.of.is_none() && n.labels.is_empty() && !overlay).then_some(n)
+    (n.name.is_none() && n.of.is_none() && n.labels.is_empty() && !overlay && !(n.sloped && (n.draw || n.fill))).then_some(n)
 }
 
 /// A tree's child node (tikz.code.tex:4639 `\tikz@childnode`): `node [options] (name)
@@ -1004,7 +1009,12 @@ impl NodeCmd {
         };
         self.at = Pt::At(a.0 + along(t, b.0 - a.0) + self.nudge.0, a.1 + along(t, b.1 - a.1) + self.nudge.1);
         if self.sloped {
-            self.rotate = Some(super::pgfmath::atan2(b.1 - a.1, b.0 - a.0));
+            let (mut dx, mut dy) = (b.0 - a.0, b.1 - a.1);
+            if dx < 0 || (dx == 0 && dy < 0) {
+                dx = -dx;
+                dy = -dy;
+            }
+            self.rotate = Some(super::pgfmath::atan2(dy, dx));
         }
     }
 

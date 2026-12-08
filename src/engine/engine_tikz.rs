@@ -5534,14 +5534,23 @@ mod tests {
             r"\draw plot[only marks] coordinates {(0,0) (1,1)};",
             r"\draw plot[const plot] coordinates {(0,0) (1,1)};",
             r"\draw plot[smooth,tension=1] coordinates {(0,0) (1,1) (2,0)};",
-            r"\node[xshift=1cm] at (0,0) {x};",
-            r"\node[yshift=1cm] at (0,0) {x};",
             r"\node[xshift={2*1cm}] at (0,0) {x};",
             r"\node[yshift={2*1cm}] at (0,0) {x};",
-            r"\draw (2,0) -- (0,0) node[midway,sloped,above] {x};",
             r"\draw (0,0) -- (2,1) node[midway,sloped,draw] {x};",
         ] {
             assert!(parse(picture, &|_| None).is_none(), "{picture}");
+        }
+    }
+
+    #[test]
+    fn reads_sloped_and_node_shifts() {
+        for picture in [
+            r"\node[xshift=1cm] at (0,0) {x};",
+            r"\node[yshift=1cm] at (0,0) {x};",
+            r"\draw (2,0) -- (0,0) node[midway,sloped,above] {x};",
+            r"\draw (0,0) -- (2,1) node[midway,sloped,above] {x};",
+        ] {
+            assert!(parse(picture, &|_| None).is_some(), "{picture}");
         }
     }
 

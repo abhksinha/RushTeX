@@ -1443,13 +1443,26 @@ impl Machine<'_, '_> {
         cw
     }
 
-    /// A document's `\twocolumn[text]` in two columns (the class's `twocolumn`): its
-    /// `\clearpage`, then `\@topnewpage[text]` (`top_new_page_open`, the text, its end
-    /// without a page style). Without `[text]` (`\@floatplacement` only) or in one column
-    /// (a switch of the column count) it declines.
+    /// A document's `\twocolumn` or `\twocolumn[text]` (ltoutput.dtx): `\clearpage`, then
+    /// switches to two-column mode (and with `[text]`, `\@topnewpage[text]`).
     fn twocolumn(&mut self) {
-        if !self.two_columns() || !self.next_is('[') {
-            return self.not_native("\\twocolumn without a top or in one column");
+        if !self.next_is('[') {
+            let mut t = vec![self.doc_id(super::NEW_PAGE), self.doc_id(super::CLEAR_PAGE_TAIL)];
+            if let Some(d) = self.doc.as_mut() {
+                d.steps.push(vec![Op::Call(|m| {
+                    let width = m.doc.as_ref().map_or(0, |d| d.class.dimen("textwidth"));
+                    let cw = (width - m.e.eqtb.word(COLUMNSEP)) / 2;
+                    m.e.eqtb.set_word(COLUMN_WIDTH, cw, true);
+                    m.e.eqtb.set_word(param!("hsize"), cw, true);
+                    m.set_rw(super::R_LINEWIDTH, cw, true);
+                    if let Some(d) = m.doc.as_mut() {
+                        d.floats.twocol = true;
+                        d.floats.first = true;
+                    }
+                })]);
+            }
+            t.push(self.doc_id(super::STEP));
+            return self.back_list(&t);
         }
         let text = self.bracket_arg();
         let mut t = vec![self.doc_id(super::NEW_PAGE), self.doc_id(super::CLEAR_PAGE_TAIL), self.doc_id(doc!("rt@topnewpage"))];
@@ -1459,6 +1472,45 @@ impl Machine<'_, '_> {
         }
         t.push(self.doc_id(super::STEP));
         self.back_list(&t);
+    }
+
+    /// `flushend`: at `\enddocument` in two-column mode, if only the left column was filled
+    /// (`self.fl().left` is `Some`), split it at half its natural height via `\vsplit` and
+    /// ship both balanced columns.
+    pub(super) fn flushend_balance(&mut self) {
+        let Some(left) = self.fl().left.take() else { return };
+        let b = self.e.nodes.boxes[left as usize];
+        let nodes = self.e.nodes.get(b.list).to_vec();
+        if nodes.is_empty() {
+            self.fl().left = Some(left);
+            return;
+        }
+        let nat = self.vpack_list(&nodes, 0, false, MAX_DIMEN);
+        let h = nat.height;
+        if h <= 0 {
+            self.fl().left = Some(left);
+            return;
+        }
+        self.e.eqtb.set_box(FLOAT_BOX, Some(left), true);
+        let take_float = |m: &mut Self| {
+            let b = m.e.eqtb.box_reg(FLOAT_BOX);
+            m.e.eqtb.replace_box(FLOAT_BOX, None);
+            b
+        };
+        let Some(first_half) = self.vsplit(FLOAT_BOX, h / 2) else {
+            self.fl().left = take_float(self);
+            return;
+        };
+        let Some(second_half) = take_float(self) else {
+            self.fl().left = Some(first_half);
+            return;
+        };
+        self.fl().left = Some(first_half);
+        self.fl().first = false;
+        if let Some(d) = self.doc.as_mut() {
+            d.column = Some(second_half);
+        }
+        self.opcol();
     }
 
     /// `\begin{@twocolumnfalse}` (`\@twocolumnfalse`, local to `\begin`'s group): what
@@ -2003,3 +2055,21 @@ pub(super) const NATIVES: &[(&str, super::Native)] = &[
         m.list_of_float("algorithm", title);
     }),
 ];
+
+#[cfg(test)]
+mod tests {
+    use crate::engine::engine_doc;
+
+    #[test]
+    fn twocolumn_report_book_flushend_and_hook_label_compile_natively() {
+        for cls in ["report", "book"] {
+            let tex = format!("\\documentclass[twocolumn]{{{cls}}}\\usepackage{{flushend}}\\begin{{document}}\\chapter{{Intro}}Hello world. \\par Second paragraph.\\end{{document}}");
+            let out = engine_doc::run(&tex, 0, None).expect("twocolumn report/book + flushend should compile");
+            assert!(out.pdf.starts_with(b"%PDF-"));
+        }
+        let bare = r"\documentclass{article}\AddToHook{shipout/background}[bg]{bg}\begin{document}One col.\twocolumn Two col.\end{document}";
+        let out = engine_doc::run(bare, 0, None).expect("bare twocolumn + labeled shipout/background should compile");
+        assert!(out.pdf.starts_with(b"%PDF-"));
+        assert_eq!(out.pages, 2);
+    }
+}

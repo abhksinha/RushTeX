@@ -363,9 +363,8 @@ impl Machine<'_, '_> {
         doc.pkg.begin_hook.extend(code);
     }
 
-    /// `\AddToHook{shipout/background}{code}` in the preamble (lthooks.dtx): the code joins the
-    /// document's (label `top-level`, which lthooks runs after every package's, as pgf's
-    /// `\put` of page-level objects). Another hook, a `[label]` or the body decline.
+    /// `\AddToHook{shipout/background}[label]{code}` in the preamble (lthooks.dtx): the code
+    /// joins the document's `shipout/background` hook. Another hook or the body decline.
     fn add_to_hook(&mut self) {
         let mut name = Vec::new();
         self.read_arg(&mut name);
@@ -374,7 +373,7 @@ impl Machine<'_, '_> {
             return self.not_native("\\AddToHook of a hook other than shipout/background");
         }
         if self.next_is('[') {
-            return self.not_native("\\AddToHook with a label");
+            let _ = self.bracket_arg();
         }
         let mut code = Vec::new();
         self.read_arg(&mut code);

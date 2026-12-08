@@ -22,8 +22,8 @@ As of 2026-11-19: 14 classes, 119 packages.
 | Class | Takes | Declines |
 |---|---|---|
 | `article` | `10pt`/`11pt`/`12pt` (an undeclared size is ignored, as article.cls does), the paper sizes, `landscape`, `oneside`/`twoside`, `onecolumn`/`twocolumn`, `draft`/`final`, `titlepage`/`notitlepage` | `leqno`, `fleqn`, `openbib`, unknown options, two options of one group |
-| `report` | as article, plus `\chapter`, `\chapter*`, `titlepage`, `openany`, contents | `twocolumn`, as article |
-| `book` | as report, `openright`/`openany`, `\cleardoublepage`, front/main/back matter, two-sided marks, page labels | `twocolumn`, as article |
+| `report` | as article, plus `\chapter`, `\chapter*`, `titlepage`, `openany`, `twocolumn`, contents | as article |
+| `book` | as report, `openright`/`openany`, `\cleardoublepage`, front/main/back matter, two-sided marks, page labels | as article |
 | `letter` | the letter class's fields and closing; `onecolumn`, `notitlepage` ignored | `twoside`, `leqno`, `fleqn` |
 | `amsart` | class table plus amsart.cls macros: front matter, abstract, headings, theorem skips, addresses; `landscape`, `draft`, its default options | `oneside`, `reqno`, `tbtags`, `fleqn`, `titlepage`, `twocolumn`, `8pt`, `9pt`, `noamsfonts`, `nomath` |
 | `IEEEtran` | class table, its font tuning, hyperref under it; `journal`, `conference`, `twocolumn`, `oneside`, `final` | `9pt`, `onecolumn`, `twoside`, `draft*`, `technote`, `peerreview*`, `compsoc`, `comsoc`, `transmag` |
@@ -94,6 +94,7 @@ As of 2026-11-19: 14 classes, 119 packages.
 | `setspace` | `\singlespacing`, `\onehalfspacing`, `\doublespacing`, `\setstretch`, its environments | `singlespace*`; a footnote when setspace is loaded after hyperref |
 | `parskip` | no options; with `\tableofcontents`, `\listoffigures`, `\listoftables` (its `\@starttoc` patch) | with amsthm |
 | `multicol` | `multicols`, `multicols*`, balancing, page breaks, `\columnbreak` | |
+| `flushend` | `\flushend`, `\raggedend`, last-page two-column balancing via `\vsplit` | `\atColsBreak`, `\atColsEnd`, `\showcolsendrule` |
 | `enumitem` | keys on `enumerate`/`itemize`, `\setlist` in the preamble (lengths, `nosep`, `leftmargin=*`, `label`); option `shortlabels` | `\newlist`, `align`, `font`, `widest`, `resume`, other options |
 | `indentfirst` | indents the first paragraph after a heading | |
 | `placeins` | `\FloatBarrier` (no options) | options (`section`, `above`, `below`) |

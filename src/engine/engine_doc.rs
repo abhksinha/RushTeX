@@ -234,6 +234,7 @@ pub const PACKAGE_NATIVES: &[(&str, &str, &str)] = &[
     ("geometry", "geometry", "rt@geometry"),
     ("color", "color", "rt@color"), ("color", "textcolor", "rt@textcolor"), ("color", "definecolor", "rt@definecolor"),
     ("xcolor", "color", "rt@color"), ("xcolor", "textcolor", "rt@textcolor"), ("xcolor", "definecolor", "rt@definecolor"), ("xcolor", "providecolor", "rt@providecolor"),
+    ("flushend", "flushend", "rt@flushend"), ("flushend", "raggedend", "rt@raggedend"),
     ("tikz", "tikz", "rt@tikz"),
     ("url", "url", "rt@url"), ("url", "path", "rt@path"), ("url", "urlstyle", "rt@urlstyle"),
     ("hyperref", "href", "rt@href"), ("hyperref", "nolinkurl", "rt@nolinkurl"), ("hyperref", "hypersetup", "rt@hypersetup"), ("caption", "captionsetup", "rt@captionsetup"), ("caption", "captionof", "rt@captionof"), ("capt-of", "captionof", "rt@captionof"), ("subcaption", "subref", "rt@subref"), ("subfig", "subfloat", "rt@subfloat"), ("subfig", "subref", "rt@subref"),
@@ -691,7 +692,7 @@ const NO_EFFECT_PACKAGES: &[&str] = &["inputenc", "iftex", "centernot"];
 /// Packages `use_package` and `load_package` take by name with code of their own, outside
 /// [`DRIVER_PACKAGES`] and the native tables: babel (`babel_load`), fontenc (`font_encoding`),
 /// makeidx (no register), memoir's emulated epigraph, scrlttr2's ragged2e.
-const NAMED_PACKAGES: &[&str] = &["babel", "fontenc", "makeidx", "epigraph", "ragged2e"];
+const NAMED_PACKAGES: &[&str] = &["babel", "fontenc", "makeidx", "epigraph", "ragged2e", "flushend"];
 
 /// Every package name the native job can take (some only with given options or classes):
 /// [`DRIVER_PACKAGES`], the native tables (`data_kernel::packages`), [`NO_EFFECT_PACKAGES`]
@@ -1096,6 +1097,9 @@ const KERNEL_NATIVES: &[(&str, Native)] = &[
     ("rt@tikz", |m| m.tikz_short()),
     ("rt@definecolor", |m| m.define_color(false)),
     ("rt@providecolor", |m| m.define_color(true)),
+    ("rt@flushend", |m| if let Some(d) = m.doc.as_mut() { d.pkg.flushend = true; }),
+    ("rt@raggedend", |m| if let Some(d) = m.doc.as_mut() { d.pkg.flushend = false; }),
+    ("rt@flushend_end", |m| m.flushend_balance()),
     ("rt@setcolor", |m| {
         let c = m.current_color();
         m.color_stack(Some(&c));
@@ -2468,6 +2472,7 @@ const WORDS: &[&str] = &[
     "RenewDocumentCommand",
     "ProvideDocumentCommand",
     "DeclareDocumentCommand",
+    "AddToHook",
     "IfBooleanTF",
     "IfBooleanT",
     "IfBooleanF",
@@ -2796,6 +2801,8 @@ struct Packages {
     begin_hook: Vec<Token>,
     /// `ltcmd` (`\NewDocumentCommand`/`\NewDocumentEnvironment`) `O(1)` descriptor table.
     xparse: userdef::XparseTable,
+    /// `flushend` active (`\usepackage{flushend}`, disabled by `\raggedend`).
+    flushend: bool,
     /// The document's `\AddToHook{shipout/background}` code, in order (`userdef::add_to_hook`),
     /// the nodes it typeset for the page being shipped (`userdef::output_background`) and
     /// whether they are ready.
@@ -4441,8 +4448,8 @@ const PRESCAN_CHECKS: &[(&str, &str, fn(&ScanAt) -> Verdict)] = &[
     // while the document leaves `\arraystretch` alone (`engine_makecell`).
     ("makecell", "makecell", |s| if s.src.contains("arraystretch") { Verdict::Stop(Some("\\makecell with \\arraystretch changed")) } else { Verdict::Pass }),
     ("thead", "makecell", |s| if s.src.contains("arraystretch") { Verdict::Stop(Some("\\makecell with \\arraystretch changed")) } else { Verdict::Pass }),
-    // `\twocolumn[text]` in the body; the text is scanned on (in one column it declines).
-    ("twocolumn", "", |s| if s.in_body() && s.after.starts_with('[') { Verdict::Pass } else { Verdict::Stop(None) }),
+    // `\twocolumn` or `\twocolumn[text]` in the body; the text is scanned on.
+    ("twocolumn", "", |s| if s.in_body() { Verdict::Pass } else { Verdict::Stop(None) }),
     // `\the\year`, `\the\month`, `\the\day`: the primitive `\the` of the date parameters
     // (§465, the run's date, `run_date`), digits as typed; a document assigning one goes to
     // the engine.
@@ -6221,7 +6228,7 @@ fn class_options(rest: &str) -> Result<(usize, u32, usize), &str> {
                 // letter.cls declares neither: an unused option, a warning only.
                 "onecolumn" | "notitlepage" if letter => continue,
                 "onecolumn" => (&mut cols, 0),
-                "twocolumn" if !report && !letter && !book => (&mut cols, 1),
+                "twocolumn" if !letter => (&mut cols, 1),
                 // scrreprt's default is `titlepage=true`: the legacy options are not followed.
                 "notitlepage" | "titlepage" if cls == data_class::SCRREPRT || scrbook => return Err(o),
                 "notitlepage" if opts.split(',').any(|o| o.trim() == "titlepage") => return Err(o),
@@ -15584,7 +15591,11 @@ impl Machine<'_, '_> {
         // amsart's `\enddoc@text` (`\AtEndDocument`): the addresses.
         let mut list = self.ams_end_tokens();
         // In two columns the whole `\clearpage`: its `\@doclearpage` ends a first column with
-        // an empty second (`\vbox{}\clearpage`).
+        // an empty second (`\vbox{}\clearpage`), or balances with `flushend`.
+        if self.two_columns() && self.doc.as_ref().is_some_and(|d| d.pkg.flushend) {
+            list.extend([self.doc_id(NEW_PAGE), self.doc_id(doc!("rt@flushend_end")), self.doc_id(CLEAR_PAGE_TAIL), self.doc_id(STOP)]);
+            return self.back_list(&list);
+        }
         let tail = if self.two_columns() { CLEAR_PAGE_TAIL } else { FLOAT_FLUSH };
         list.extend([self.doc_id(NEW_PAGE), self.doc_id(tail), self.doc_id(STOP)]);
         self.back_list(&list);
@@ -20183,6 +20194,12 @@ impl Machine<'_, '_> {
             return;
         }
         // memoir.cls's `\EmulatedPackage{epigraph}`: `\usepackage` loads nothing.
+        if name == "flushend" {
+            if let Some(d) = self.doc.as_mut() {
+                d.pkg.flushend = true;
+            }
+            return;
+        }
         if NO_EFFECT_PACKAGES.contains(&name) || name == "makeidx" || name == "epigraph" && self.memoir() || name == "ragged2e" && self.lttr_on() {
             return;
         }
@@ -21625,6 +21642,10 @@ fn calc_expression(value: &str) -> bool {
 /// Package `name` and the packages it loads, into `loaded` (each once, after its own loads);
 /// `false` if one of them has no native table.
 fn require(name: &str, loaded: &mut Vec<&'static str>) -> bool {
+    if name == "flushend" {
+        loaded.push("flushend");
+        return true;
+    }
     if NO_EFFECT_PACKAGES.contains(&name) {
         return true;
     }
@@ -22528,7 +22549,9 @@ mod tests {
         assert_eq!(class_options("{books}"), Err("documentclass"));
         assert_eq!(class_options("[11pt,landscape,draft,final]{article}"), Err("final"));
         assert_eq!(class_options("[twocolumn]{article}"), Ok((0, data_class::TWOCOLUMN, 0)));
-        assert_eq!(class_options("[twocolumn]{report}"), Err("twocolumn"));
+        assert_eq!(class_options("[twocolumn]{report}"), Ok((0, data_class::TWOCOLUMN, 1)));
+        assert_eq!(class_options("[twocolumn]{book}"), Ok((0, data_class::TWOCOLUMN | data_class::option_key(0, false, true, false), 3)));
+        assert_eq!(class_options("[twocolumn]{letter}"), Err("twocolumn"));
         assert_eq!(class_options("[twocolumn,onecolumn]{article}"), Err("onecolumn"));
         assert_eq!(class_options("[20pt,a4paper]{article}"), Ok((0, option_key(3, false, false, false), 0)));
         assert_eq!(class_options("[10.5pt]{article}"), Ok((0, 0, 0)));

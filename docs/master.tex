@@ -2216,7 +2216,11 @@ This document loads \texttt{tikz}, and the native job loads it as pdfLaTeX does:
 package and the eleven it brings (pgf's utilities, keys, mathematics, system and basic
 layers, \texttt{pgffor}, \texttt{graphicx} and \texttt{xcolor}) come from tables evaluated
 from their sources, and every page gets the box that pgf's \texttt{shipout/background} hook
-puts at the page origin, empty until a picture needs page-level objects.
+puts at the page origin, empty until a picture needs page-level objects. User rules
+added via \verb|\AddToHook{shipout/background}[label]{...}| join that same overlay box,
+and two-column layouts (\texttt{twocolumn} across \texttt{article}, \texttt{report}, and
+\texttt{book}, bare \verb|\twocolumn|, and \texttt{flushend} last-page column balancing)
+reuse the native column state machine directly.
 
 The frame around this page and the bands at its foot and corner are pictures of the kind
 certificates, menus and title pages draw: \texttt{remember picture,overlay}, with

@@ -736,6 +736,7 @@ const SAME_OPTIONS: &[(&str, &str)] = &[
     ("csquotes", "babel=true"),
     ("csquotes", "strict"),
     ("csquotes", "strict=true"),
+    ("flushend", "nospread"),
 ];
 
 /// `\DeclareFontSubstitution` of the encodings the native path sets (`fontdef.dtx`,
@@ -1101,6 +1102,8 @@ const KERNEL_NATIVES: &[(&str, Native)] = &[
     ("rt@raggedend", |m| if let Some(d) = m.doc.as_mut() { d.pkg.flushend = false; }),
     ("rt@flushend_end", |m| m.flushend_balance()),
     ("input", |m| m.input_file()),
+    ("addvspace", |m| m.add_vspace_cmd()),
+    ("thepage", |m| m.the_page_cmd()),
     ("rt@setcolor", |m| {
         let c = m.current_color();
         m.color_stack(Some(&c));
@@ -2475,6 +2478,10 @@ const WORDS: &[&str] = &[
     "DeclareDocumentCommand",
     "AddToHook",
     "input",
+    "addvspace",
+    "if",
+    "detokenize",
+    "ifdefined",
     "IfBooleanTF",
     "IfBooleanT",
     "IfBooleanF",
@@ -2805,6 +2812,8 @@ struct Packages {
     xparse: userdef::XparseTable,
     /// `flushend` active (`\usepackage{flushend}`, disabled by `\raggedend`).
     flushend: bool,
+    /// `\renewcommand\ps@plain{...}` in preamble.
+    own_ps_plain: bool,
     /// The document's `\AddToHook{shipout/background}` code, in order (`userdef::add_to_hook`),
     /// the nodes it typeset for the page being shipped (`userdef::output_background`) and
     /// whether they are ready.
@@ -4362,6 +4371,7 @@ struct ScanAt<'a> {
     lists: &'a std::cell::OnceCell<(usize, usize)>,
     /// Where `\begin{document}` starts ([`doc_start`]), found at the first check that asks.
     doc: &'a std::cell::OnceCell<Option<usize>>,
+    in_def: bool,
 }
 
 impl ScanAt<'_> {
@@ -4450,8 +4460,8 @@ const PRESCAN_CHECKS: &[(&str, &str, fn(&ScanAt) -> Verdict)] = &[
     // while the document leaves `\arraystretch` alone (`engine_makecell`).
     ("makecell", "makecell", |s| if s.src.contains("arraystretch") { Verdict::Stop(Some("\\makecell with \\arraystretch changed")) } else { Verdict::Pass }),
     ("thead", "makecell", |s| if s.src.contains("arraystretch") { Verdict::Stop(Some("\\makecell with \\arraystretch changed")) } else { Verdict::Pass }),
-    // `\twocolumn` or `\twocolumn[text]` in the body; the text is scanned on.
-    ("twocolumn", "", |s| if s.in_body() { Verdict::Pass } else { Verdict::Stop(None) }),
+    // `\twocolumn` or `\twocolumn[text]` in the body (or inside a preamble definition); the text is scanned on.
+    ("twocolumn", "", |s| if s.in_body() || s.in_def { Verdict::Pass } else { Verdict::Stop(None) }),
     // `\the\year`, `\the\month`, `\the\day`: the primitive `\the` of the date parameters
     // (§465, the run's date, `run_date`), digits as typed; a document assigning one goes to
     // the engine.
@@ -4941,7 +4951,7 @@ fn scan_from<'a>(src: &'a str, block: &mut dyn FnMut(&'a str, &'a str) -> bool, 
                 // `\providecommand`, `\def` or `\let` (not `\renewcommand`, whose name exists).
                 let at_open = last_before(&at_letter, i) > last_before(&at_other, i);
                 let fresh_def = define_next && at_open && !src[..i].trim_end_matches('{').trim_end().trim_end_matches('*').ends_with("\\renewcommand") && fresh_at(&rest[..n]);
-                let own_at = define_next && at_open && &rest[..n] == "@biblabel" || fresh_def;
+                let own_at = define_next && at_open && matches!(&rest[..n], "@biblabel" | "ps@plain" | "@oddhead" | "@evenhead" | "@oddfoot" | "@evenfoot") || fresh_def;
                 // After `\makeatletter` the whole name is one: a definition of one the kernel
                 // or a package has stops below as internal, a use as unknown.
                 if rest[..n].contains('@') && !known(&rest[..n]) && !own_at && !(at_open && define_next) {
@@ -5026,7 +5036,7 @@ fn scan_from<'a>(src: &'a str, block: &mut dyn FnMut(&'a str, &'a str) -> bool, 
                     stop(name, &mut blocked)?;
                 }
                 // scrreprt's `\addchap` (`koma_addchap`); scrartcl's is not native.
-                if !report && name == "chapter" || !book && !memoir && matches!(name, "frontmatter" | "mainmatter" | "backmatter") || name == "addchap" && !(koma && report) {
+                if !report && name == "chapter" && !define_next && !defined.contains(&"chapter") || !book && !memoir && matches!(name, "frontmatter" | "mainmatter" | "backmatter") || name == "addchap" && !(koma && report) {
                     stop(name, &mut blocked)?;
                 }
                 // letter.cls's own commands, outside it the document's or undefined.
@@ -5096,7 +5106,7 @@ fn scan_from<'a>(src: &'a str, block: &mut dyn FnMut(&'a str, &'a str) -> bool, 
                         p
                     });
                     let prefixed = text_len.is_some();
-                    if !provide && !prefixed && (name.contains('@') && name != "@biblabel" && !fresh_def || READ_INTERNALLY.contains(&name)) {
+                    if !provide && !prefixed && (name.contains('@') && !matches!(name, "@biblabel" | "ps@plain" | "@oddhead" | "@evenhead" | "@oddfoot" | "@evenfoot") && !fresh_def || READ_INTERNALLY.contains(&name)) {
                         stop("a definition of an internal macro", &mut blocked)?;
                     }
                     // The lists' names are the document's only through `\renewcommand` and kin,
@@ -5427,7 +5437,7 @@ fn scan_from<'a>(src: &'a str, block: &mut dyn FnMut(&'a str, &'a str) -> bool, 
                 } else if name == "makebox" {
                     // `\makebox[width][pos]{text}`, `\makebox{text}` or the picture form.
                     seen!(rest[n..].trim_start());
-                } else if matches!(name, "thepage" | "leftmark" | "rightmark") && has!("fancyhdr") && !doc_start(src).is_some_and(|d| d < i) {
+                } else if matches!(name, "thepage" | "leftmark" | "rightmark") && (has!("fancyhdr") || i < def_end) && !doc_start(src).is_some_and(|d| d < i) {
                     // In a fancyhdr slot, typeset at output time (`fancy_tokens`).
                 } else if matches!(name, "colorbox" | "fcolorbox") {
                     // xcolor's `\color@b@x` (`colorbox`); color.sty's differs.
@@ -5684,8 +5694,46 @@ fn scan_from<'a>(src: &'a str, block: &mut dyn FnMut(&'a str, &'a str) -> bool, 
                 } else if name.strip_prefix("the").is_some_and(|c| counters.contains(&c)) {
                     // `\the<name>` of one of the document's counters (its macro, or the
                     // document's redefinition).
+                } else if name == "ifdefined" {
+                    let after = rest[n..].trim_start();
+                    if let Some(target) = after.strip_prefix('\\') {
+                        let tn = target.bytes().take_while(|c| c.is_ascii_alphabetic() || *c == b'@').count();
+                        let tname = &target[..tn];
+                        if !tname.is_empty() && !defined.contains(&tname) && !known(tname) {
+                            let mut depth = 1usize;
+                            let scan_start = src.len() - target.len() + tn;
+                            let mut j = scan_start;
+                            let sb = src.as_bytes();
+                            while j < sb.len() {
+                                if sb[j] == b'\\' {
+                                    let r = &src[j + 1..];
+                                    let wn = r.bytes().take_while(|c| c.is_ascii_alphabetic()).count().max(1);
+                                    let w = &r[..wn];
+                                    if matches!(w, "if" | "ifx" | "iffalse" | "iftrue" | "ifnum" | "ifdim" | "ifcase" | "ifdefined") {
+                                        depth += 1;
+                                    } else if w == "else" && depth == 1 {
+                                        i = j + 1 + wn;
+                                        break;
+                                    } else if w == "fi" {
+                                        depth -= 1;
+                                        if depth == 0 {
+                                            i = j + 1 + wn;
+                                            break;
+                                        }
+                                    }
+                                    j += 1 + wn;
+                                    continue;
+                                }
+                                j += 1;
+                            }
+                            if j < sb.len() {
+                                continue;
+                            }
+                        }
+                    }
+                } else if at_open && i < def_end && matches!(name, "@empty" | "@oddhead" | "@evenhead" | "@oddfoot" | "@evenfoot") {
                 } else if let Some(check) = prescan_check(name, &loaded) {
-                    match check(&ScanAt { src, i, after: &rest[n..], mcols, loaded: &loaded, slashes: &slashes, lists: &lists, doc: &doc }) {
+                    match check(&ScanAt { src, i, after: &rest[n..], mcols, loaded: &loaded, slashes: &slashes, lists: &lists, doc: &doc, in_def: i < def_end }) {
                         Verdict::Pass => {}
                         Verdict::Stop(why) => stop(why.unwrap_or(name), &mut blocked)?,
                         Verdict::Skip(to) => {
@@ -6008,7 +6056,7 @@ fn def_text_end(s: &str, def: bool, ltcmd: bool) -> Option<usize> {
         }
         k
     };
-    let cs = |k: usize| (b.get(k) == Some(&b'\\')).then(|| k + 1 + b[k + 1..].iter().take_while(|c| c.is_ascii_alphabetic()).count().max(1).min(b.len() - k - 1));
+    let cs = |k: usize| (b.get(k) == Some(&b'\\')).then(|| k + 1 + b[k + 1..].iter().take_while(|c| c.is_ascii_alphabetic() || **c == b'@').count().max(1).min(b.len() - k - 1));
     let mut k = ws(0);
     if def {
         k = ws(cs(k)?);
@@ -8087,6 +8135,32 @@ fn quiet_macros<'a>(preamble: &'a str, slashes: &[usize], operators: &[&str]) ->
             unpictured = t;
             text = &unpictured;
         }
+        let unifdef;
+        if text.contains("\\ifdefined\\") {
+            let mut t = String::new();
+            let mut rest = text;
+            while let Some(k) = rest.find("\\ifdefined\\") {
+                t.push_str(&rest[..k]);
+                let after = &rest[k + "\\ifdefined\\".len()..];
+                let tn = after.bytes().take_while(|c| c.is_ascii_alphabetic() || *c == b'@').count();
+                let tname = &after[..tn];
+                if !tname.is_empty() && !quiet.contains(&tname) && !loud.contains(&tname) && scan_list(tname) == 0 {
+                    if let Some(el) = after[tn..].find("\\else") {
+                        rest = &after[tn + el + "\\else".len()..];
+                        continue;
+                    }
+                    if let Some(fi) = after[tn..].find("\\fi") {
+                        rest = &after[tn + fi + "\\fi".len()..];
+                        continue;
+                    }
+                }
+                t.push_str("\\ifdefined\\");
+                rest = after;
+            }
+            t.push_str(rest);
+            unifdef = t;
+            text = &unifdef;
+        }
         let names = text.split('\\').skip(1).map(|t| (t.bytes().take_while(u8::is_ascii_alphabetic).count(), t));
         // `\begin` and `\end` of an environment that steps no counter (latex.ltx's center,
         // flushleft, flushright, quote, quotation, verse; array and tabular; amsmath's
@@ -9636,6 +9710,12 @@ impl Machine<'_, '_> {
         if empty {
             let t = self.doc_id(OUTPUT_FOOT);
             return self.input.back(t);
+        }
+        if self.doc.as_ref().is_some_and(|d| d.pkg.own_ps_plain) {
+            self.select_font(font, false);
+            let ps_plain = Token::cs(self.e.cs.intern("ps@plain"));
+            let foot = Token::cs(self.e.cs.intern("@oddfoot"));
+            return self.back_list(&[ps_plain, foot, self.doc_id(OUTPUT_FOOT)]);
         }
         // `\@thefoot` of `\ps@plain`: `\reset@font\hfil\thepage\hfil`, in the output group.
         self.select_font(font, false);
@@ -11863,6 +11943,11 @@ impl Machine<'_, '_> {
         let mut name = Vec::new();
         self.read_arg(&mut name);
         let Some(&cs) = name.first() else { return };
+        if cs == Token::cs(self.e.cs.intern("ps@plain")) {
+            if let Some(d) = self.doc.as_mut() {
+                d.pkg.own_ps_plain = true;
+            }
+        }
         self.mark_own_name(cs);
         if !renew && !matches!(self.meaning(cs), Meaning::Undefined) && !matches!(self.meaning(cs), Meaning::Doc(i) if i as usize >= KERNEL_NATIVES.len()) && cs != self.named_cs(named!("rt@reserveda")) {
             return self.not_native("\\newcommand of a defined name");
@@ -20145,6 +20230,23 @@ impl Machine<'_, '_> {
             text
         };
         self.input.push_file(body, Some(path));
+    }
+
+    /// `\addvspace{skip}` (ltspace.dtx): delegates to `Self::add_vspace`.
+    fn add_vspace_cmd(&mut self) {
+        let mut arg = Vec::new();
+        self.read_arg(&mut arg);
+        let Some(skip) = Self::plain_text(&arg).and_then(|s| self.length_of(s.trim())) else {
+            return self.not_native("\\addvspace with a non-length");
+        };
+        self.add_vspace(Glue { width: skip, ..Glue::default() });
+    }
+
+    /// `\thepage`: expands to the formatted current page number.
+    fn the_page_cmd(&mut self) {
+        let page = self.doc.as_ref().map_or(1, |d| d.page);
+        let list: Vec<Token> = self.the_page(page).chars().map(|c| Token::char(Cat::Other, c)).collect();
+        self.back_list(&list);
     }
 
     /// `\textcolor[model]{spec}{text}`: `\leavevmode{\color[model]{spec}text}`.

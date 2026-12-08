@@ -772,9 +772,6 @@ impl Machine<'_, '_> {
         if self.next_is('*') {
             return self.not_native("\\captionof*");
         }
-        if self.hyper() {
-            return self.not_native("\\captionof with hyperref");
-        }
         if self.doc.as_ref().is_some_and(|d| d.koma || d.memoir) || self.tpt_phase() != 0 {
             return self.not_native("\\captionof under this class or in a threeparttable");
         }

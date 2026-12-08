@@ -706,7 +706,10 @@ impl Machine<'_, '_> {
     /// Returns `Ok(true)` if we should define it, `Ok(false)` if `Provide` should skip it,
     /// or `Err(msg)` if the mode rejects the current state.
     fn check_def_mode(&self, cs: Token, mode: DefMode, what: &str) -> Result<bool, &'static str> {
-        let defined = !matches!(self.meaning(cs), Meaning::Undefined)
+        let article_chapter = cs.cs_id().is_some_and(|id| self.e.cs.name(id) == "chapter")
+            && !self.doc.as_ref().is_some_and(|d| d.report || d.book || d.memoir);
+        let defined = !article_chapter
+            && !matches!(self.meaning(cs), Meaning::Undefined)
             && !matches!(self.meaning(cs), Meaning::Doc(i) if i as usize >= super::KERNEL_NATIVES.len())
             && cs != self.named_cs(named!("rt@reserveda"));
         match mode {

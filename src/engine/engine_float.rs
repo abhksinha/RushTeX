@@ -593,8 +593,8 @@ impl Machine<'_, '_> {
         }
         if self.hyper() {
             self.store_current_label(&text);
-            // caption.sty: `\caption@makecurrentHref` restores `hypcap`'s anchor.
-            let name = if self.caption_pkg() { self.caption_hc() } else { self.float_href(t, n) };
+            // caption.sty: `\caption@makecurrentHref` restores `hypcap`'s anchor (outside a float, `\captionof` uses its own).
+            let name = if self.caption_pkg() && !self.flr().of { self.caption_hc() } else { self.float_href(t, n) };
             self.set_current_href(&name);
         } else {
             self.set_current_label(&text);
@@ -640,7 +640,7 @@ impl Machine<'_, '_> {
         // hyperref's `\@caption`: `\Hy@raisedlink{\hyper@@anchor{figure.N}{\relax}}` first;
         // under caption.sty `hypcap` made it at the float's start (`\caption@makeanchor` is
         // `\@firstofone`).
-        if self.hyper() && !self.caption_pkg() {
+        if self.hyper() && (!self.caption_pkg() || self.flr().of) {
             let n = self.rw(R_FIGURE + t as usize - 1);
             let name = self.float_href(t, n);
             let t = self.text_raised_link(name);

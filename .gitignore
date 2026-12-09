@@ -25,3 +25,4 @@ template-corpus/
 
 # Font packs: release assets of fonts-v<N>, not tracked (rushtex-gen packs writes them here)
 /assets/packs/
+/rushtex-write/

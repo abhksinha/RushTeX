@@ -2916,6 +2916,8 @@ pub struct Doc {
     eq_qed: bool,
     /// `\c@page`.
     page: i32,
+    /// 1-based source line recorded when each page ships out (`output_page`).
+    page_lines: Vec<u32>,
     /// `\normalfont\normalsize`, for the head and foot (`\reset@font\normalsize`).
     normal_font: u16,
     /// The column of the page being made, between the two steps of the output routine.
@@ -8563,6 +8565,8 @@ pub struct Output {
     pub pdf: Vec<u8>,
     pub pages: usize,
     pub errors: Vec<String>,
+    pub page_lines: Vec<u32>,
+    pub page_hashes: Vec<u32>,
 }
 
 /// The run's date: `SOURCE_DATE_EPOCH` when `FORCE_SOURCE_DATE` is 1, as web2c (for the native job and the engine), else now.
@@ -9223,7 +9227,16 @@ fn job(text: &str, class: &'static ClassTable<'static>, key: u32, now: i64, read
     let pdf = m.pdf_cached(cache);
     lap("pdf");
     print_pieces();
-    let out = Output { pdf, pages, errors: std::mem::take(&mut m.errors) };
+    let page_lines = m.doc.as_mut().map_or_else(Vec::new, |d| std::mem::take(&mut d.page_lines));
+    let page_hashes: Vec<u32> = m.page.pdf.iter().map(|p| {
+        let mut h = 0x811c9dc5u32;
+        for b in p.width.to_le_bytes().into_iter().chain(p.height.to_le_bytes()).chain(p.content.iter().copied()) {
+            h ^= b as u32;
+            h = h.wrapping_mul(0x01000193);
+        }
+        h
+    }).collect();
+    let out = Output { pdf, pages, errors: std::mem::take(&mut m.errors), page_lines, page_hashes };
     if let Some(c) = ck {
         c.pages = std::mem::take(&mut m.page.pdf);
         drop(m);
@@ -9413,7 +9426,7 @@ impl Machine<'_, '_> {
                 self.e.eqtb.set_meaning(id, Meaning::Reg(r), true);
             }
         }
-        self.doc = Some(Box::new(Doc { class: Class { table: t, vals }, page: 1, normal_font, column: None, multicol: None, ids, named, big_pending: 0, nobreak: false, afterindent: true, inlabel: false, newlist: false, noitemarg: false, endpe: false, titlepage: false, lists: Vec::new(), tabs: Vec::new(), tab_group: 0, tx: None, tab_to: None, tab_ecs: Vec::new(), tx_delta: 0, floats: Default::default(), cr_base: 0, font_switch: Vec::new(), families: DEFAULT_FAMILIES, font_fixed: Vec::new(), cr_id, crcr_id, stretch_id, newline_id, omit_id, span_id, par_prim, par_id, counters: [0; 3], title: Vec::new(), number_box: None, after: Glue::default(), numbered: true, toc: true, noskipsec: false, stored: Default::default(), math_size: "", fams, alphabets, packages: Vec::new(), shape_tables: Vec::new(), booktabs: None, ams_display: 0, df_label: None, df_tag: None, big_size: 0, align: None, eqnarray: None, wrong_shapes: Vec::new(), wide_fam: 0, wide: Vec::new(), equation: 0, eq_within: None, appendix: false, the_prefix: Default::default(), sphack: Vec::new(), footnote: 0, footnote_text: Vec::new(), thanks: None, fn_symbol: false, footnote_sf: Vec::new(), footnote_flags: Vec::new(), steps: Vec::new(), level: 0, after_before: Glue::default(), indent: None, current: 0, item_label: None, theorems: Vec::new(), thm_values: Vec::new(), thm_item: Vec::new(), thm_style: PLAIN, thm_current: 0, trivlist_then: |_| {}, dated: false, authored: false, unsupported: None, options: 0, verbatim: Vec::new(), labels: Default::default(), predicted: Default::default(), forward: Default::default(), used: Default::default(), label_keys: Vec::new(), label_pages: Default::default(), contents: None, toc_next: 0, toc_seen: 0, toc_pages: Vec::new(), toc_boxes: Vec::new(), defer: false, deferred: Vec::new(), fam_fonts: std::collections::HashMap::new(), eqpen: 0, aligned: None, replay: false, toc_afterindent: Vec::new(), body: false, empty_style: false, special: None, empty_foot: false, geometry: None, colors: Vec::new(), default_color: None, preamble_colors: Vec::new(), color_names: Vec::new(), url_penalties: [500, 700], shipped: false, label_hrefs: Default::default(), predicted_hrefs: Default::default(), link: None, uri: None, anchor: None, hfootnote: 0, items: 0, enum_templates: Vec::new(), pbox: Vec::new(), colorboxes: Vec::new(), raises: Vec::new(), fancy: None, titlesec: None, babel: None, bibstyles: Vec::new(), coltypes: Vec::new(), lt: None, report: false, koma: false, book: false, openright: false, mainmatter: true, headings: false, my_headings: false, std_heads: false, marks: 0, page_style: 0, head_page: false, mark_title: Vec::new(), abs_page: 0, page_label_last: None, page_labels: String::new(), display_pen: 10000, t1: false, thm_anchor: None, link_counter: 0, star_anchor: None, mt_nfss_seen: Vec::new(), regs, letter: None, ams: None, ieee: None, toc_shown: Vec::new(), toc_list: 0, toc_name: "Contents", biblatex: None, memoir: false, memoir_style: 0, memoir_secnum: 1, memoir_tocdepth: 1, secnum: None, fig_within: [None, None], class_em_ex: (0, 0), size_asked: Vec::new(), authblk: None, hooks: &KERNEL_HOOKS, pkg: Default::default(), normal_fam: 0, bottom: None, own_counters: Vec::new(), own_lengths: 0, set_to: Vec::new(), qed: Vec::new(), eq_chapter: false, sub_eq: None, sub_eq_h: None, display_env: 0, eq_qed: false }));
+        self.doc = Some(Box::new(Doc { class: Class { table: t, vals }, page: 1, page_lines: Vec::new(), normal_font, column: None, multicol: None, ids, named, big_pending: 0, nobreak: false, afterindent: true, inlabel: false, newlist: false, noitemarg: false, endpe: false, titlepage: false, lists: Vec::new(), tabs: Vec::new(), tab_group: 0, tx: None, tab_to: None, tab_ecs: Vec::new(), tx_delta: 0, floats: Default::default(), cr_base: 0, font_switch: Vec::new(), families: DEFAULT_FAMILIES, font_fixed: Vec::new(), cr_id, crcr_id, stretch_id, newline_id, omit_id, span_id, par_prim, par_id, counters: [0; 3], title: Vec::new(), number_box: None, after: Glue::default(), numbered: true, toc: true, noskipsec: false, stored: Default::default(), math_size: "", fams, alphabets, packages: Vec::new(), shape_tables: Vec::new(), booktabs: None, ams_display: 0, df_label: None, df_tag: None, big_size: 0, align: None, eqnarray: None, wrong_shapes: Vec::new(), wide_fam: 0, wide: Vec::new(), equation: 0, eq_within: None, appendix: false, the_prefix: Default::default(), sphack: Vec::new(), footnote: 0, footnote_text: Vec::new(), thanks: None, fn_symbol: false, footnote_sf: Vec::new(), footnote_flags: Vec::new(), steps: Vec::new(), level: 0, after_before: Glue::default(), indent: None, current: 0, item_label: None, theorems: Vec::new(), thm_values: Vec::new(), thm_item: Vec::new(), thm_style: PLAIN, thm_current: 0, trivlist_then: |_| {}, dated: false, authored: false, unsupported: None, options: 0, verbatim: Vec::new(), labels: Default::default(), predicted: Default::default(), forward: Default::default(), used: Default::default(), label_keys: Vec::new(), label_pages: Default::default(), contents: None, toc_next: 0, toc_seen: 0, toc_pages: Vec::new(), toc_boxes: Vec::new(), defer: false, deferred: Vec::new(), fam_fonts: std::collections::HashMap::new(), eqpen: 0, aligned: None, replay: false, toc_afterindent: Vec::new(), body: false, empty_style: false, special: None, empty_foot: false, geometry: None, colors: Vec::new(), default_color: None, preamble_colors: Vec::new(), color_names: Vec::new(), url_penalties: [500, 700], shipped: false, label_hrefs: Default::default(), predicted_hrefs: Default::default(), link: None, uri: None, anchor: None, hfootnote: 0, items: 0, enum_templates: Vec::new(), pbox: Vec::new(), colorboxes: Vec::new(), raises: Vec::new(), fancy: None, titlesec: None, babel: None, bibstyles: Vec::new(), coltypes: Vec::new(), lt: None, report: false, koma: false, book: false, openright: false, mainmatter: true, headings: false, my_headings: false, std_heads: false, marks: 0, page_style: 0, head_page: false, mark_title: Vec::new(), abs_page: 0, page_label_last: None, page_labels: String::new(), display_pen: 10000, t1: false, thm_anchor: None, link_counter: 0, star_anchor: None, mt_nfss_seen: Vec::new(), regs, letter: None, ams: None, ieee: None, toc_shown: Vec::new(), toc_list: 0, toc_name: "Contents", biblatex: None, memoir: false, memoir_style: 0, memoir_secnum: 1, memoir_tocdepth: 1, secnum: None, fig_within: [None, None], class_em_ex: (0, 0), size_asked: Vec::new(), authblk: None, hooks: &KERNEL_HOOKS, pkg: Default::default(), normal_fam: 0, bottom: None, own_counters: Vec::new(), own_lengths: 0, set_to: Vec::new(), qed: Vec::new(), eq_chapter: false, sub_eq: None, sub_eq_h: None, display_env: 0, eq_qed: false }));
         self.strut_update();
         let fixed = FONT_FIXED.iter().map(|name| {
             let id = self.e.cs.intern(name);
@@ -9878,15 +9891,18 @@ impl Machine<'_, '_> {
     }
 
     fn output_page(&mut self) {
+        let ship_line = self.input.line();
         let Some(doc) = self.doc.as_mut() else { return };
         let Some(column) = doc.column.take() else { return };
         doc.page += 1;
+        doc.page_lines.push(ship_line);
         let class = doc.class;
         let empty = doc.empty_foot;
         // scrlttr2's pages after a letter's first (`\ps@plain` with `nexthead`, `nextfoot`).
         if !empty && doc.pkg.lttr.is_some() {
             doc.column = Some(column);
             doc.page -= 1;
+            doc.page_lines.pop();
             return self.not_native("a scrlttr2 page after the first");
         }
         let fancy = doc.fancy.as_mut().is_some_and(|f| std::mem::take(&mut f.page)) | std::mem::take(&mut doc.head_page) | doc.ams.as_mut().is_some_and(|a| std::mem::take(&mut a.page)) | doc.ieee.as_mut().is_some_and(|a| std::mem::take(&mut a.page));

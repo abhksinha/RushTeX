@@ -1340,7 +1340,7 @@ pub fn write(pages: &[ShippedPage], fonts: &[Option<DocFont>], files: &dyn Fn(&s
         let xref = d.buf.len();
         d.offsets.push(xref);
         let n = id + 1;
-        let w = (1..=8).find(|&b| b == 8 || xref >> (8 * b) == 0).unwrap_or(8);
+        let w = (1..=8).find(|&b| b == 8 || (xref as u64) >> (8 * b) == 0).unwrap_or(8);
         let mut rows = Vec::with_capacity(n * (w + 3));
         for (i, &o) in d.offsets.iter().enumerate() {
             let (kind, field, index) = match o {
@@ -1349,7 +1349,7 @@ pub fn write(pages: &[ShippedPage], fonts: &[Option<DocFont>], files: &dyn Fn(&s
                 o => (1, o, 0),
             };
             rows.push(kind);
-            rows.extend_from_slice(&field.to_be_bytes()[8 - w..]);
+            rows.extend_from_slice(&(field as u64).to_be_bytes()[8 - w..]);
             rows.extend_from_slice(&index.to_be_bytes());
         }
         let data = d.deflated(&rows);
